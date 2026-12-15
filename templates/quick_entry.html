@@ -24,24 +24,24 @@
         <div><label for="quick-repayment-to" class="mb-1 block text-xs text-gray-500">还款账户（信用账户）</label><select id="quick-repayment-to" name="to_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in repayment_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select><p data-account-balance-for="quick-repayment-to" class="mt-1 text-xs text-gray-400" aria-live="polite">正在读取余额…</p></div>
         <div><label for="quick-repayment-from" class="mb-1 block text-xs text-gray-500">扣款账户（同币种）</label><select id="quick-repayment-from" name="from_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in ordinary_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select><p data-account-balance-for="quick-repayment-from" class="mt-1 text-xs text-gray-400" aria-live="polite">正在读取余额…</p></div>
         <p id="quick-repayment-debt" class="break-words text-xs text-gray-500 sm:col-span-2" aria-live="polite"></p>
-        <div id="quick-repayment-summary" class="hidden grid grid-cols-1 gap-2.5 sm:col-span-2 sm:grid-cols-3" aria-live="polite">
-          <div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5">
+        <div id="quick-repayment-summary" class="hidden grid grid-cols-1 gap-2 sm:col-span-2 sm:grid-cols-3" aria-live="polite">
+          <div class="rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-2">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-xs text-gray-500">已出账应还</span>
-              <span id="quick-repayment-due-badge" class="hidden rounded-full bg-green-50 px-2 py-0.5 text-[11px] font-medium text-green-700">已还清</span>
+              <span class="text-[11px] text-gray-500">已出账应还</span>
+              <span id="quick-repayment-due-badge" class="hidden rounded bg-green-50 px-1.5 py-0.5 text-[10px] font-medium text-green-700">已还清</span>
             </div>
-            <p id="quick-repayment-due-main" class="mt-1 font-mono text-base font-semibold text-gray-900"></p>
-            <p id="quick-repayment-due-sub" class="mt-1 break-words text-xs text-gray-500"></p>
+            <p id="quick-repayment-due-main" class="mt-0.5 font-mono text-sm font-semibold text-gray-900"></p>
+            <p id="quick-repayment-due-sub" class="mt-0.5 break-words text-[11px] text-gray-500"></p>
           </div>
-          <div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5">
-            <span class="text-xs text-gray-500">未出账</span>
-            <p id="quick-repayment-unbilled-main" class="mt-1 font-mono text-base font-semibold text-gray-900"></p>
-            <p id="quick-repayment-unbilled-sub" class="mt-1 break-words text-xs text-gray-500"></p>
+          <div class="rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-2">
+            <span class="text-[11px] text-gray-500">未出账</span>
+            <p id="quick-repayment-unbilled-main" class="mt-0.5 font-mono text-sm font-semibold text-gray-900"></p>
+            <p id="quick-repayment-unbilled-sub" class="mt-0.5 break-words text-[11px] text-gray-500"></p>
           </div>
-          <div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5">
-            <span id="quick-repayment-total-label" class="text-xs text-gray-500">当前欠款</span>
-            <p id="quick-repayment-total-main" class="mt-1 font-mono text-base font-semibold text-gray-900"></p>
-            <p id="quick-repayment-total-sub" class="mt-1 break-words text-xs text-gray-500"></p>
+          <div class="rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-2">
+            <span id="quick-repayment-total-label" class="text-[11px] text-gray-500">当前欠款</span>
+            <p id="quick-repayment-total-main" class="mt-0.5 font-mono text-sm font-semibold text-gray-900"></p>
+            <p id="quick-repayment-total-sub" class="mt-0.5 break-words text-[11px] text-gray-500"></p>
           </div>
         </div>
         <div class="sm:col-span-2">
@@ -58,7 +58,7 @@
         <input id="quick-repayment-item" name="item_id" type="hidden" disabled>
         <input id="quick-repayment-ordinary" name="ordinary_cents" type="hidden" disabled>
         <input id="quick-repayment-remaining" name="remaining_cents" type="hidden" disabled>
-        <fieldset id="quick-repayment-minimum-fields" disabled class="hidden grid min-w-0 grid-cols-1 gap-3 rounded-lg border border-amber-200 bg-amber-50/40 p-3 sm:col-span-2 sm:grid-cols-2">
+        <fieldset id="quick-repayment-minimum-fields" disabled class="hidden grid min-w-0 grid-cols-1 gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 sm:col-span-2 sm:grid-cols-2">
           <p class="break-words text-xs text-amber-800 sm:col-span-2">按账单填写最低还款额、期数、利率和手续费，剩余普通欠款会自动生成分期。</p>
           <div><label for="quick-repayment-term" class="mb-1 block text-xs text-gray-500">期数</label><select id="quick-repayment-term" name="installment_term" required class="w-full rounded-lg border bg-white px-3 py-2 text-sm"><option value="">请选择期数</option><option value="3">3 期</option><option value="6">6 期</option><option value="9">9 期</option><option value="12">12 期</option><option value="24">24 期</option><option value="36">3 年（36 期）</option><option value="60">5 年（60 期）</option><option value="120">10 年（120 期）</option><option value="180">15 年（180 期）</option><option value="240">20 年（240 期）</option><option value="360">30 年（360 期）</option></select></div>
           <div><label for="quick-repayment-method" class="mb-1 block text-xs text-gray-500">还款方式</label><select id="quick-repayment-method" name="installment_method" required class="w-full rounded-lg border bg-white px-3 py-2 text-sm"><option value="equal_payment">等额本息</option><option value="equal_principal">等额本金</option><option value="flat">等本等息</option></select></div>
@@ -73,7 +73,7 @@
           <button id="quick-repayment-fill-all" type="button" class="hidden rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50"></button>
           <button id="quick-repayment-fill-debt" type="button" class="hidden rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50"></button>
         </div>
-        <p id="quick-repayment-preview" class="hidden break-words rounded-lg bg-blue-50/70 px-3 py-2 text-xs text-blue-900 sm:col-span-2" aria-live="polite"></p>
+        <p id="quick-repayment-preview" class="hidden break-words rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900 sm:col-span-2" aria-live="polite"></p>
         <p class="break-words text-xs text-gray-400 sm:col-span-2">仅记账，不会发起实际扣款。</p>
       </fieldset>
       <fieldset data-quick-fields="savings" disabled class="hidden grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
