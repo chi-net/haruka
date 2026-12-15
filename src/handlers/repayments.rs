@@ -69,6 +69,134 @@ fn redirect(value: Option<&str>) -> &str {
     }
 }
 
+struct CustomAllocation {
+    selected_groups: Vec<(installment_plan::Model, Vec<installment_item::Model>)>,
+    installment_total_paid: i64,
+    installment_principal_total: i64,
+    ordinary_transfer: i64,
+    credit_delta: i64,
+}
+
+fn allocate_custom_repayment(
+    amount: i64,
+    due_ordinary: i64,
+    due_items: &[(installment_plan::Model, installment_item::Model)],
+    pending_items: &[(installment_plan::Model, installment_item::Model)],
+    allow_auto_installments: bool,
+    dek: &crypto::Dek,
+) -> HandlerResult<CustomAllocation> {
+    let mut selected: Vec<(installment_plan::Model, installment_item::Model)> = Vec::new();
+    let mut installment_total_paid = 0i64;
+    let mut installment_principal_total = 0i64;
+    if allow_auto_installments && amount >= due_ordinary {
+        let mut avail = amount
+            .checked_sub(due_ordinary)
+            .ok_or_else(|| bad_request("还款金额超出范围"))?;
+        let mut all_due_settled = true;
+        for (plan, item) in due_items {
+            let total = crypto::decrypt_cents(dek, &item.total);
+            if total <= 0 {
+                continue;
+            }
+            if avail >= total {
+                avail = avail
+                    .checked_sub(total)
+                    .ok_or_else(|| bad_request("还款金额超出范围"))?;
+                installment_total_paid = add(installment_total_paid, total)?;
+                installment_principal_total = add(
+                    installment_principal_total,
+                    crypto::decrypt_cents(dek, &item.principal),
+                )?;
+                selected.push((plan.clone(), item.clone()));
+            } else {
+                all_due_settled = false;
+                break;
+            }
+        }
+        if all_due_settled && avail > 0 {
+            for (plan, item) in pending_items {
+                let total = crypto::decrypt_cents(dek, &item.total);
+                if total <= 0 {
+                    continue;
+                }
+                if avail >= total {
+                    avail = avail
+                        .checked_sub(total)
+                        .ok_or_else(|| bad_request("还款金额超出范围"))?;
+                    installment_total_paid = add(installment_total_paid, total)?;
+                    installment_principal_total = add(
+                        installment_principal_total,
+                        crypto::decrypt_cents(dek, &item.principal),
+                    )?;
+                    selected.push((plan.clone(), item.clone()));
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    let ordinary_transfer = amount
+        .checked_sub(installment_total_paid)
+        .ok_or_else(|| bad_request("还款金额不足本期分期"))?;
+    let credit_delta = add(ordinary_transfer, installment_principal_total)?;
+    let mut by_plan: HashMap<i64, (installment_plan::Model, Vec<installment_item::Model>)> =
+        HashMap::new();
+    for (plan, item) in selected {
+        by_plan
+            .entry(plan.id)
+            .or_insert_with(|| (plan, Vec::new()))
+            .1
+            .push(item);
+    }
+    let mut selected_groups: Vec<_> = by_plan.into_values().collect();
+    selected_groups.sort_unstable_by_key(|(plan, _)| plan.id);
+    Ok(CustomAllocation {
+        selected_groups,
+        installment_total_paid,
+        installment_principal_total,
+        ordinary_transfer,
+        credit_delta,
+    })
+}
+
+fn max_custom_repayment_cents(
+    statement: &credit_statements::Statement,
+    actual_debt: i64,
+    due_items: &[(installment_plan::Model, installment_item::Model)],
+    pending_items: &[(installment_plan::Model, installment_item::Model)],
+    dek: &crypto::Dek,
+) -> HandlerResult<i64> {
+    if actual_debt <= 0 {
+        return Ok(0);
+    }
+    let due_total = statement.due_total().map_err(|error| bad_request(&error))?;
+    let due_ordinary = statement
+        .due_ordinary_total()
+        .map_err(|error| bad_request(&error))?;
+    let pending_total = pending_items.iter().try_fold(0i64, |total, (_, item)| {
+        add(total, crypto::decrypt_cents(dek, &item.total))
+    })?;
+    let bill_cap = add(add(due_total, statement.unbilled)?, pending_total)?;
+    let full = allocate_custom_repayment(bill_cap, due_ordinary, due_items, pending_items, true, dek)?;
+    if full.credit_delta <= actual_debt {
+        return Ok(bill_cap);
+    }
+    // 当实际欠款低于账单估算（例如存在预付款或未来流水）时，按实际欠款加上可同时结清分期的费用钳制上限。
+    let charges = full
+        .installment_total_paid
+        .checked_sub(full.installment_principal_total)
+        .ok_or_else(|| bad_request("还款金额超出范围"))?
+        .max(0);
+    let candidate = add(actual_debt, charges)?;
+    let bounded =
+        allocate_custom_repayment(candidate, due_ordinary, due_items, pending_items, true, dek)?;
+    if bounded.credit_delta <= actual_debt {
+        Ok(candidate)
+    } else {
+        Ok(actual_debt)
+    }
+}
+
 struct Snapshot {
     bills: Vec<bill::Model>,
     transfers: Vec<transfer::Model>,
@@ -127,40 +255,47 @@ impl Snapshot {
         )
         .map_err(|error| bad_request(&error))
     }
-    fn ordinary(
+    fn eligible_installment_items(
         &self,
         account: &account::Model,
         detail: Option<&account_detail::Model>,
         dek: &crypto::Dek,
         time_zone: super::ClientTimeZone,
-    ) -> HandlerResult<i64> {
-        let statement = self.statement(account, detail, dek, time_zone)?;
-        statement
-            .due
-            .iter()
-            .try_fold(statement.unbilled, |total, due| add(total, due.ordinary))
-    }
-    fn due_installment_items(
-        &self,
-        account: &account::Model,
-        detail: Option<&account_detail::Model>,
-        dek: &crypto::Dek,
-        today: chrono::NaiveDate,
-    ) -> HandlerResult<Vec<(installment_plan::Model, Vec<installment_item::Model>)>> {
+    ) -> HandlerResult<(
+        Vec<(installment_plan::Model, installment_item::Model)>,
+        Vec<(installment_plan::Model, installment_item::Model)>,
+    )> {
+        let today = time_zone.today();
         let refunds = RefundContext::new(dek, &self.bills).map_err(|error| bad_request(&error))?;
-        let mut groups = Vec::new();
+        let next_close = next_billing_close(today, detail).map_err(|error| bad_request(&error))?;
+        let bill_dates: HashMap<i64, chrono::NaiveDate> = self
+            .bills
+            .iter()
+            .filter(|bill| bill.account_id == account.id)
+            .map(|bill| (bill.id, time_zone.date(bill.happened_at)))
+            .collect();
+        let mut due_items = Vec::new();
+        let mut pending_items = Vec::new();
         for plan in self
             .plans
             .values()
             .filter(|plan| plan.account_id == account.id && plan.deleted_at.is_none())
         {
+            let eligible = match plan.bill_id {
+                Some(bill_id) => bill_dates.get(&bill_id).is_some_and(|date| *date <= today),
+                None => plan
+                    .converted_at
+                    .is_some_and(|converted| time_zone.date(converted) <= today),
+            };
+            if !eligible {
+                continue;
+            }
             let refund = refunds
                 .state(dek, plan)
                 .map_err(|error| bad_request(&error))?;
             if refund.full_refund || refund.needs_review {
                 continue;
             }
-            let mut items = Vec::new();
             for item in self
                 .items
                 .iter()
@@ -169,63 +304,57 @@ impl Snapshot {
                 let close = installment_billing_close(item.due_date, detail)
                     .map_err(|error| bad_request(&error))?;
                 if close <= today {
-                    items.push(item.clone());
+                    due_items.push((plan.clone(), item.clone()));
+                } else if close == next_close {
+                    pending_items.push((plan.clone(), item.clone()));
                 }
             }
-            if !items.is_empty() {
-                groups.push((plan.clone(), items));
-            }
         }
-        groups.sort_unstable_by_key(|(plan, _)| plan.id);
-        Ok(groups)
-    }
-    fn pending_installment_items(
-        &self,
-        account: &account::Model,
-        detail: Option<&account_detail::Model>,
-        dek: &crypto::Dek,
-        today: chrono::NaiveDate,
-    ) -> HandlerResult<Vec<(installment_plan::Model, Vec<installment_item::Model>)>> {
-        let refunds = RefundContext::new(dek, &self.bills).map_err(|error| bad_request(&error))?;
-        let next_close = next_billing_close(today, detail).map_err(|error| bad_request(&error))?;
-        let mut groups = Vec::new();
-        for plan in self
-            .plans
-            .values()
-            .filter(|plan| plan.account_id == account.id && plan.deleted_at.is_none())
-        {
-            let refund = refunds
-                .state(dek, plan)
-                .map_err(|error| bad_request(&error))?;
-            if refund.full_refund || refund.needs_review {
-                continue;
-            }
-            let mut next = None;
-            for item in self
-                .items
-                .iter()
-                .filter(|item| item.plan_id == plan.id && item.paid_at.is_none())
-            {
-                let close = installment_billing_close(item.due_date, detail)
-                    .map_err(|error| bad_request(&error))?;
-                if close > today && close == next_close {
-                    next = Some(item.clone());
-                    break;
-                }
-            }
-            if let Some(item) = next {
-                groups.push((plan.clone(), vec![item]));
-            }
-        }
-        groups.sort_unstable_by_key(|(plan, _)| plan.id);
-        Ok(groups)
+        let sort_key = |entry: &(installment_plan::Model, installment_item::Model)| {
+            (entry.1.due_date, entry.0.id, entry.1.sequence, entry.1.id)
+        };
+        due_items.sort_unstable_by_key(sort_key);
+        pending_items.sort_unstable_by_key(sort_key);
+        Ok((due_items, pending_items))
     }
     fn options(
         &self,
         account: &account::Model,
-        ordinary: i64,
+        detail: Option<&account_detail::Model>,
+        balance: i64,
         dek: &crypto::Dek,
+        time_zone: super::ClientTimeZone,
     ) -> HandlerResult<OptionsResponse> {
+        let statement = self.statement(account, detail, dek, time_zone)?;
+        let ordinary = statement
+            .ordinary_total()
+            .map_err(|error| bad_request(&error))?;
+        let due_billed = statement
+            .due_billed_total()
+            .map_err(|error| bad_request(&error))?;
+        let due_paid = statement
+            .due_paid_total()
+            .map_err(|error| bad_request(&error))?;
+        let due_total = statement
+            .due_total()
+            .map_err(|error| bad_request(&error))?;
+        let unbilled_total = statement
+            .unbilled_total()
+            .map_err(|error| bad_request(&error))?;
+        let unbilled_paid = statement
+            .unbilled_paid_total()
+            .map_err(|error| bad_request(&error))?;
+        let actual_debt = balance.checked_neg().unwrap_or(i64::MAX).max(0);
+        let overpayment = balance.max(0);
+        let (due_items, pending_items) =
+            self.eligible_installment_items(account, detail, dek, time_zone)?;
+        let max_custom = max_custom_repayment_cents(
+            &statement,
+            actual_debt,
+            &due_items,
+            &pending_items,
+            dek,
+        )?;
         let refunds = RefundContext::new(dek, &self.bills).map_err(|error| bad_request(&error))?;
         let mut plans = Vec::new();
         for plan in self
@@ -298,6 +427,7 @@ impl Snapshot {
             });
         }
         plans.sort_unstable_by_key(|plan| plan.id);
+        let settled = statement.latest_settled_due.as_ref();
         Ok(OptionsResponse {
             ok: true,
             account_id: account.id,
@@ -305,6 +435,31 @@ impl Snapshot {
             allow_overpayment: account.kind == "credit_card",
             ordinary_cents: ordinary.to_string(),
             ordinary_amount: super::fmt_cents(ordinary),
+            actual_debt_cents: actual_debt.to_string(),
+            actual_debt_amount: super::fmt_cents(actual_debt),
+            overpayment_cents: overpayment.to_string(),
+            overpayment_amount: super::fmt_cents(overpayment),
+            due_billed_cents: due_billed.to_string(),
+            due_billed_amount: super::fmt_cents(due_billed),
+            due_paid_cents: due_paid.to_string(),
+            due_paid_amount: super::fmt_cents(due_paid),
+            due_total_cents: due_total.to_string(),
+            due_total_amount: super::fmt_cents(due_total),
+            unbilled_total_cents: unbilled_total.to_string(),
+            unbilled_total_amount: super::fmt_cents(unbilled_total),
+            unbilled_paid_cents: unbilled_paid.to_string(),
+            unbilled_paid_amount: super::fmt_cents(unbilled_paid),
+            max_custom_cents: max_custom.to_string(),
+            max_custom_amount: super::fmt_cents(max_custom),
+            settled_due_date: settled
+                .map(|due| due.due_date.format("%Y年%m月%d日").to_string())
+                .unwrap_or_default(),
+            settled_billed_amount: settled
+                .map(|due| super::fmt_cents(due.billed_total))
+                .unwrap_or_default(),
+            settled_paid_amount: settled
+                .map(|due| super::fmt_cents(due.paid_total))
+                .unwrap_or_default(),
             plans,
         })
     }
@@ -333,6 +488,25 @@ pub struct OptionsResponse {
     allow_overpayment: bool,
     ordinary_cents: String,
     ordinary_amount: String,
+    actual_debt_cents: String,
+    actual_debt_amount: String,
+    overpayment_cents: String,
+    overpayment_amount: String,
+    due_billed_cents: String,
+    due_billed_amount: String,
+    due_paid_cents: String,
+    due_paid_amount: String,
+    due_total_cents: String,
+    due_total_amount: String,
+    unbilled_total_cents: String,
+    unbilled_total_amount: String,
+    unbilled_paid_cents: String,
+    unbilled_paid_amount: String,
+    max_custom_cents: String,
+    max_custom_amount: String,
+    settled_due_date: String,
+    settled_billed_amount: String,
+    settled_paid_amount: String,
     plans: Vec<PlanOption>,
 }
 
@@ -355,9 +529,9 @@ pub async fn options(
         .one(&tx)
         .await
         .map_err(err500)?;
+    let balance = super::accounts::current_balance_on(&tx, &dek, target.id).await?;
     let data = Snapshot::load(&tx).await?;
-    let ordinary = data.ordinary(&target, detail.as_ref(), &dek, time_zone)?;
-    let response = data.options(&target, ordinary, &dek)?;
+    let response = data.options(&target, detail.as_ref(), balance, &dek, time_zone)?;
     tx.commit().await.map_err(err500)?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(response)))
 }
@@ -437,91 +611,43 @@ pub async fn create(
                 .map_err(err500)?;
             let statement = data.statement(&to, detail.as_ref(), &dek, time_zone)?;
             let ordinary = statement
-                .due
-                .iter()
-                .try_fold(statement.unbilled, |total, due| add(total, due.ordinary))?;
-            let due_total = statement
-                .due
-                .iter()
-                .try_fold(0, |total, due| add(total, due.total))?;
+                .ordinary_total()
+                .map_err(|error| bad_request(&error))?;
+            let due_ordinary = statement
+                .due_ordinary_total()
+                .map_err(|error| bad_request(&error))?;
             let amount = amount(&form.amount)?;
             let allow_overpayment = to.kind == "credit_card" && form.mode == "custom";
-            let due_groups = if form.mode == "custom" {
-                data.due_installment_items(&to, detail.as_ref(), &dek, time_zone.today())?
+            let from_balance = super::accounts::current_balance_on(&tx, &dek, from.id).await?;
+            let to_balance = super::accounts::current_balance_on(&tx, &dek, to.id).await?;
+            let (due_items, pending_items) = if form.mode == "custom" {
+                data.eligible_installment_items(&to, detail.as_ref(), &dek, time_zone)?
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
-            let pending_groups = if form.mode == "custom" {
-                data.pending_installment_items(&to, detail.as_ref(), &dek, time_zone.today())?
-            } else {
-                Vec::new()
-            };
-            let sum_total =
-                |groups: &[(installment_plan::Model, Vec<installment_item::Model>)]| {
-                    groups.iter().try_fold(0, |total, (_, items)| {
-                        items.iter().try_fold(total, |sum, item| {
-                            add(sum, crypto::decrypt_cents(&dek, &item.total))
-                        })
-                    })
-                };
-            let sum_principal =
-                |groups: &[(installment_plan::Model, Vec<installment_item::Model>)]| {
-                    groups.iter().try_fold(0, |total, (_, items)| {
-                        items.iter().try_fold(total, |sum, item| {
-                            add(sum, crypto::decrypt_cents(&dek, &item.principal))
-                        })
-                    })
-                };
-            let installment_due_total = sum_total(&due_groups)?;
-            let pending_total = sum_total(&pending_groups)?;
-            if !allow_overpayment
-                && amount
-                    > due_total.max(ordinary).max(
-                        due_total
-                            .checked_add(pending_total)
-                            .ok_or_else(|| bad_request("还款金额超出范围"))?,
-                    )
-            {
-                return Err(bad_request("还款不能超过本期账单和未出账单合计"));
+            let actual_debt = to_balance.checked_neg().unwrap_or(i64::MAX).max(0);
+            if !allow_overpayment && form.mode == "custom" {
+                let max_custom = max_custom_repayment_cents(
+                    &statement,
+                    actual_debt,
+                    &due_items,
+                    &pending_items,
+                    &dek,
+                )?;
+                if amount > max_custom {
+                    return Err(bad_request("还款不能超过本期账单和未出账单合计"));
+                }
             }
-            let paying_due_installments = !due_groups.is_empty() && amount >= due_total;
-            let paying_pending_installments = !pending_groups.is_empty()
-                && amount
-                    >= due_total
-                        .checked_add(pending_total)
-                        .ok_or_else(|| bad_request("还款金额超出范围"))?;
-            let installment_total_paid = (if paying_due_installments {
-                installment_due_total
-            } else {
-                0
-            })
-            .checked_add(if paying_pending_installments {
-                pending_total
-            } else {
-                0
-            })
-            .ok_or_else(|| bad_request("还款金额超出范围"))?;
-            let installment_principal_total = (if paying_due_installments {
-                sum_principal(&due_groups)?
-            } else {
-                0
-            })
-            .checked_add(if paying_pending_installments {
-                sum_principal(&pending_groups)?
-            } else {
-                0
-            })
-            .ok_or_else(|| bad_request("还款金额超出范围"))?;
-            let ordinary_transfer = if installment_total_paid > 0 {
-                amount
-                    .checked_sub(installment_total_paid)
-                    .ok_or_else(|| bad_request("还款金额不足本期分期"))?
-            } else {
-                amount
-            };
-            let credit_delta = ordinary_transfer
-                .checked_add(installment_principal_total)
-                .ok_or_else(|| bad_request("还款金额超出范围"))?;
+            // 信用卡在零欠款或正余额时存入溢缴款，不自动标记分期已还。
+            let allow_auto_installments = form.mode == "custom" && to_balance < 0;
+            let allocation = allocate_custom_repayment(
+                amount,
+                due_ordinary,
+                &due_items,
+                &pending_items,
+                allow_auto_installments,
+                &dek,
+            )?;
             let new_plan = if form.mode == "minimum" {
                 if happened_at > chrono::Utc::now().naive_utc() {
                     return Err(bad_request("最低还款转分期不能使用未来时间"));
@@ -540,14 +666,12 @@ pub async fn create(
             } else {
                 None
             };
-            let from_balance = super::accounts::current_balance_on(&tx, &dek, from.id).await?;
-            let to_balance = super::accounts::current_balance_on(&tx, &dek, to.id).await?;
             if !allow_overpayment {
                 let actual_debt = to_balance
                     .checked_neg()
                     .filter(|value| *value > 0)
                     .ok_or_else(|| bad_request("该信用账户当前没有实际欠款"))?;
-                if credit_delta > actual_debt {
+                if allocation.credit_delta > actual_debt {
                     return Err(bad_request("还款不能超过实际欠款"));
                 }
                 if new_plan.is_some() && ordinary > actual_debt {
@@ -567,28 +691,20 @@ pub async fn create(
                 &tx,
                 &dek,
                 to.id,
-                add(to_balance, credit_delta)?,
+                add(to_balance, allocation.credit_delta)?,
             )
             .await?;
-            if paying_due_installments {
-                for (plan, items) in &due_groups {
-                    super::installments::pay_items(&tx, &dek, plan, items, from.id, happened_at)
-                        .await?;
-                }
+            for (plan, items) in &allocation.selected_groups {
+                super::installments::pay_items(&tx, &dek, plan, items, from.id, happened_at)
+                    .await?;
             }
-            if paying_pending_installments {
-                for (plan, items) in &pending_groups {
-                    super::installments::pay_items(&tx, &dek, plan, items, from.id, happened_at)
-                        .await?;
-                }
-            }
-            let payment_id = if ordinary_transfer > 0 {
+            let payment_id = if allocation.ordinary_transfer > 0 {
                 Some(
                     transfer::ActiveModel {
                         from_account_id: Set(from.id),
                         to_account_id: Set(to.id),
-                        amount: Set(crypto::encrypt_cents(&dek, ordinary_transfer)),
-                        to_amount: Set(crypto::encrypt_cents(&dek, ordinary_transfer)),
+                        amount: Set(crypto::encrypt_cents(&dek, allocation.ordinary_transfer)),
+                        to_amount: Set(crypto::encrypt_cents(&dek, allocation.ordinary_transfer)),
                         fee_rate_bps: Set(crypto::encrypt_cents(&dek, 0)),
                         fee_amount: Set(crypto::encrypt_cents(&dek, 0)),
                         fee_bill_id: Set(None),
@@ -701,6 +817,20 @@ struct NewTemplate {
     allow_overpayment: bool,
     ordinary_cents: String,
     ordinary_amount: String,
+    actual_debt_amount: String,
+    overpayment_amount: String,
+    has_overpayment: bool,
+    due_billed_amount: String,
+    due_paid_amount: String,
+    due_total_amount: String,
+    has_due_paid: bool,
+    unbilled_total_amount: String,
+    unbilled_paid_amount: String,
+    has_unbilled_paid: bool,
+    max_custom_amount: String,
+    settled_due_date: String,
+    settled_billed_amount: String,
+    settled_paid_amount: String,
     plans: Vec<PlanOption>,
     happened_at: String,
     first_due_date: String,
@@ -749,6 +879,20 @@ pub async fn new_form(
         allow_overpayment: false,
         ordinary_cents: "0".into(),
         ordinary_amount: "0.00".into(),
+        actual_debt_amount: "0.00".into(),
+        overpayment_amount: "0.00".into(),
+        has_overpayment: false,
+        due_billed_amount: "0.00".into(),
+        due_paid_amount: "0.00".into(),
+        due_total_amount: "0.00".into(),
+        has_due_paid: false,
+        unbilled_total_amount: "0.00".into(),
+        unbilled_paid_amount: "0.00".into(),
+        has_unbilled_paid: false,
+        max_custom_amount: "0.00".into(),
+        settled_due_date: String::new(),
+        settled_billed_amount: String::new(),
+        settled_paid_amount: String::new(),
         plans: Vec::new(),
         happened_at: chrono::Utc::now().format(TIME_FMT).to_string(),
         first_due_date: (time_zone.today() + chrono::Months::new(1)).to_string(),
@@ -767,13 +911,27 @@ pub async fn new_form(
                 name: names.remove(&account.id).unwrap_or_default(),
             })
             .collect();
+        let balance = super::accounts::current_balance_on(&tx, &dek, target.id).await?;
         let data = Snapshot::load(&tx).await?;
-        let ordinary = data.ordinary(target, details.get(&target.id), &dek, time_zone)?;
-        let options = data.options(target, ordinary, &dek)?;
+        let options = data.options(target, details.get(&target.id), balance, &dek, time_zone)?;
         page.currency = options.currency;
         page.allow_overpayment = options.allow_overpayment;
         page.ordinary_cents = options.ordinary_cents;
         page.ordinary_amount = options.ordinary_amount;
+        page.actual_debt_amount = options.actual_debt_amount;
+        page.has_overpayment = options.overpayment_cents != "0";
+        page.overpayment_amount = options.overpayment_amount;
+        page.due_billed_amount = options.due_billed_amount;
+        page.due_paid_amount = options.due_paid_amount;
+        page.due_total_amount = options.due_total_amount;
+        page.has_due_paid = options.due_paid_cents != "0";
+        page.unbilled_total_amount = options.unbilled_total_amount;
+        page.unbilled_paid_amount = options.unbilled_paid_amount;
+        page.has_unbilled_paid = options.unbilled_paid_cents != "0";
+        page.max_custom_amount = options.max_custom_amount;
+        page.settled_due_date = options.settled_due_date;
+        page.settled_billed_amount = options.settled_billed_amount;
+        page.settled_paid_amount = options.settled_paid_amount;
         page.plans = options.plans;
     }
     tx.commit().await.map_err(err500)?;

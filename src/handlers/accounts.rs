@@ -20,6 +20,7 @@ use std::{
 
 use crate::{
     credit_dates::{self, BillingDayEffect, BillingSchedule},
+    credit_statements::{self, Ledger},
     crypto, currency,
     entity::{
         account, account_detail, balance_adjustment, bill, debt_person, debt_record, debt_request,
@@ -92,6 +93,7 @@ struct AccountDetailTemplate {
     card_number_tail: String,
     account_username: String,
     credit_summary: String,
+    credit_statement: Option<super::dashboard::CreditAccountSummary>,
     note: String,
     transfer_fee_rate: String,
     created_at: String,
@@ -769,6 +771,7 @@ pub async fn detail(
     Path(id): Path<i64>,
     Query(query): Query<AccountDetailQuery>,
 ) -> HandlerResult<axum::response::Response> {
+    let balance_guard = state.balance_writes.lock().await;
     let account = account::Entity::find_by_id(id)
         .one(&state.db)
         .await
@@ -811,6 +814,71 @@ pub async fn detail(
         .map_err(err500)?;
 
     let today = time_zone.today();
+    let balance = transaction_balance_from_records(
+        &dek,
+        account.id,
+        &account_bills,
+        &account_transfers,
+        &account_debts,
+    )?
+    .checked_add(crypto::decrypt_cents(&dek, &account.balance_offset))
+    .ok_or_else(|| err500("账户余额超出范围"))?;
+    let credit_statement = if matches!(account.kind.as_str(), "credit_card" | "credit_service") {
+        let limit = detail
+            .as_ref()
+            .map(|item| crypto::decrypt_cents(&dek, &item.credit_limit))
+            .unwrap_or_default();
+        if account.kind == "credit_card" && limit == 0 {
+            None
+        } else {
+            let plans: HashMap<i64, installment_plan::Model> = installment_plan::Entity::find()
+                .filter(installment_plan::Column::AccountId.eq(id))
+                .all(&state.db)
+                .await
+                .map_err(err500)?
+                .into_iter()
+                .map(|plan| (plan.id, plan))
+                .collect();
+            let plan_ids: Vec<i64> = plans.keys().copied().collect();
+            let items = if plan_ids.is_empty() {
+                Vec::new()
+            } else {
+                installment_item::Entity::find()
+                    .filter(installment_item::Column::PlanId.is_in(plan_ids))
+                    .order_by_asc(installment_item::Column::DueDate)
+                    .all(&state.db)
+                    .await
+                    .map_err(err500)?
+            };
+            let statement = credit_statements::calculate(
+                &account,
+                detail.as_ref(),
+                &Ledger {
+                    bills: &account_bills,
+                    transfers: &account_transfers,
+                    debts: &account_debts,
+                    adjustments: &account_adjustments,
+                    plans: &plans,
+                    items: &items,
+                },
+                &dek,
+                time_zone,
+                today,
+            )
+            .map_err(err500)?;
+            Some(super::dashboard::build_credit_account_summary(
+                crypto::decrypt_string(&dek, &account.name),
+                &account,
+                balance,
+                limit,
+                statement,
+                today,
+            )?)
+        }
+    } else {
+        None
+    };
+    drop(balance_guard);
     let month_start = chrono::NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
         .ok_or_else(|| err500("无法计算本月开始日期"))?;
     let mut month_income = 0i64;
@@ -1090,13 +1158,14 @@ pub async fn detail(
         card_number_tail: card_number,
         account_username,
         credit_summary,
+        credit_statement,
         transfer_fee_rate: super::fees::format_rate(crypto::decrypt_cents(
             &dek,
             &account.transfer_fee_rate_bps,
         )),
         note: crypto::decrypt_string(&dek, &account.note),
         created_at: account.created_at.format("%Y-%m-%dT%H:%M").to_string(),
-        balance: currency::format(current_balance(&state, &dek, id).await?, &account.currency),
+        balance: currency::format(balance, &account.currency),
         month_label: format!("{} 年 {} 月", today.year(), today.month()),
         time_zone: time_zone.0.name().into(),
         month_income: currency::format(month_income, &account.currency),

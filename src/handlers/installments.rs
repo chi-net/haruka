@@ -1465,6 +1465,10 @@ pub async fn update_item_amount(
         .checked_sub(old_total)
         .ok_or_else(|| bad_request("金额超出范围"))?;
     if delta != 0 {
+        let balance_delta = delta
+            .checked_neg()
+            .ok_or_else(|| bad_request("金额超出范围"))?;
+        super::accounts::ensure_balance_delta_on(&tx, &dek, plan.account_id, balance_delta).await?;
         if let Some(bill_id) = plan.bill_id {
             let bill = bill::Entity::find_by_id(bill_id)
                 .one(&tx)
@@ -1480,6 +1484,19 @@ pub async fn update_item_amount(
             }
             let mut active = bill.into_active_model();
             active.amount = Set(crypto::encrypt_cents(&dek, updated));
+            active.update(&tx).await.map_err(err500)?;
+        } else {
+            let account = account::Entity::find_by_id(plan.account_id)
+                .one(&tx)
+                .await
+                .map_err(err500)?
+                .ok_or_else(|| bad_request("信用账户不存在"))?;
+            let offset = crypto::decrypt_cents(&dek, &account.balance_offset);
+            let updated_offset = offset
+                .checked_add(balance_delta)
+                .ok_or_else(|| bad_request("金额超出范围"))?;
+            let mut active = account.into_active_model();
+            active.balance_offset = Set(crypto::encrypt_cents(&dek, updated_offset));
             active.update(&tx).await.map_err(err500)?;
         }
     }

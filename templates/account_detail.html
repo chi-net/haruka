@@ -42,6 +42,56 @@
   <div class="bg-white rounded-lg border border-gray-200 p-3"><div class="text-xs text-gray-500">历史总支出</div><div class="font-mono text-red-600 mt-1">-{{ total_expense }}</div></div>
 </section>
 
+{% match credit_statement %}
+{% when Some with (service) %}
+<section data-account-credit-summary class="bg-white rounded-lg border {% if service.danger %}border-red-400{% else %}border-gray-200{% endif %} p-4 mb-5">
+  <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+    <div><h2 class="font-medium">账单应还与已还估算</h2><p class="text-xs text-gray-500 mt-0.5">实际金额与日期以金融机构账单为准。</p></div>
+    <a href="/repayments/new?account_id={{ id }}" class="text-sm text-blue-600 hover:underline">去还款</a>
+  </div>
+  <dl class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+    <div><dt class="text-xs text-gray-500">总授信额</dt><dd class="font-mono mt-0.5">{{ service.limit }}</dd></div>
+    <div><dt class="text-xs text-gray-500">已用 / 欠款</dt><dd class="font-mono font-semibold text-red-700 mt-0.5">{{ service.used }}</dd></div>
+    <div><dt class="text-xs text-gray-500">剩余额度</dt><dd class="font-mono font-semibold text-green-800 mt-0.5">{{ service.available }}</dd></div>
+    <div><dt class="text-xs text-gray-500">未出账总额</dt><dd class="font-mono font-semibold mt-0.5">{{ service.unbilled_total }}</dd></div>
+  </dl>
+  <p class="mt-2 text-xs text-gray-500">未出账明细：普通消费 {{ service.unbilled }} · 待出账分期 {{ service.unbilled_installment }}{% if service.has_unbilled_paid %} · <span class="text-green-700">未出账已还 {{ service.unbilled_paid }}</span>{% endif %}{% if service.has_overpayment %} · <span class="text-green-700">当前溢缴款 {{ service.overpayment }}</span>{% endif %}{% if service.has_prepayment %} · <span class="text-green-700">待抵扣预付款 {{ service.prepayment }}</span>{% endif %}</p>
+  {% match service.next_installment %}
+  {% when Some with (period) %}
+  <p class="mt-1 text-xs text-gray-600">分期剩余本金 <span class="font-mono font-semibold">{{ service.installment_principal }}</span> · 最早未还 {{ period.due_date }}{% if period.overdue %}（已逾期）{% endif %} 月供 <span class="font-mono">{{ period.total }}</span></p>
+  {% when None %}
+  {% endmatch %}
+  <div class="mt-3 border-t border-gray-200 pt-3">
+    <div class="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+      <h3 class="font-semibold text-gray-900">已出账应还</h3>
+      <span class="font-mono font-bold text-red-700">{{ service.due_total }}</span>
+    </div>
+    {% if service.has_due_paid %}<p class="mt-0.5 text-xs text-gray-600">账单原应还 <span class="font-mono">{{ service.due_billed_total }}</span> · 已还 <span class="font-mono text-green-700">{{ service.due_paid_total }}</span></p>{% endif %}
+    {% if service.due.is_empty() %}
+      {% match service.latest_settled %}
+      {% when Some with (settled) %}
+      <p class="mt-1 text-xs text-green-700">本期账单已还清（{{ settled.due_date }} · 应还 <span class="font-mono">{{ settled.billed_total }}</span> / 已还 <span class="font-mono">{{ settled.paid_total }}</span>）</p>
+      {% when None %}
+      <p class="mt-1 text-xs text-gray-600">暂无需还账单</p>
+      {% endmatch %}
+    {% else %}
+    <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+      {% for due in service.due %}
+      <div class="border-l-2 {% if due.overdue %}border-red-600{% else %}border-gray-300{% endif %} bg-gray-50 px-3 py-2 text-xs">
+        <div class="flex flex-wrap items-baseline justify-between gap-1"><span class="font-semibold {% if due.overdue %}text-red-800{% else %}text-gray-700{% endif %}">{{ due.due_date }} 前还款{% if due.overdue %} · 已逾期{% endif %}</span><span class="font-mono font-semibold text-red-700">{{ due.total }}</span></div>
+        {% if due.has_paid %}<p class="mt-0.5 text-gray-500">原应还 <span class="font-mono">{{ due.billed_total }}</span> · 已还 <span class="font-mono text-green-700">{{ due.paid_total }}</span></p>{% endif %}
+        <p class="mt-0.5 text-gray-600">普通消费 <span class="font-mono">{{ due.ordinary }}</span> · 分期 <span class="font-mono">{{ due.installment }}</span></p>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  {% if service.has_adjustments %}<p class="mt-2 text-xs font-medium text-amber-900">存在初始余额或余额校准，无法准确还原账单归属，请核对实际账单。</p>{% endif %}
+  {% if service.has_future_entries %}<p class="mt-1 text-xs font-medium text-amber-900">未来记录未计入还款估算，但仍计入余额与额度，两者可能不同。</p>{% endif %}
+</section>
+{% when None %}
+{% endmatch %}
+
 <div class="flex flex-wrap items-end justify-between gap-3 mb-3">
   <div><h2 class="font-medium">相关账单与资金流水</h2></div>
   <form method="get" action="/accounts/{{ id }}"><select name="per_page" aria-label="每页条数" onchange="this.form.requestSubmit()" class="border border-gray-300 rounded px-2 py-1.5 text-sm bg-white"><option value="50" {% if per_page == 50 %}selected{% endif %}>50 条/页</option><option value="100" {% if per_page == 100 %}selected{% endif %}>100 条/页</option><option value="200" {% if per_page == 200 %}selected{% endif %}>200 条/页</option></select></form>

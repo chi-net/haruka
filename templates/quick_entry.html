@@ -472,18 +472,25 @@
       if (selected) preview.textContent = `全部结清合计扣款：${amount.value} ${currency}（含本金、利息、手续费）。`;
     } else if (options) {
       const cents = parseAmount(amount.value);
-      const debtCents = BigInt(options.ordinary_cents);
-      if (cents !== null && (cents <= 0n || (!allowOverpayment && (cents > debtCents || (minimum && cents === debtCents))))) {
-        amount.setCustomValidity(minimum ? '最低还款额须大于 0 且小于普通欠款，确保有剩余本金可转分期。' : '还款金额须大于 0 且不超过普通欠款。');
+      const ordinaryCents = BigInt(options.ordinary_cents);
+      const maxCustomCents = BigInt(options.max_custom_cents ?? options.ordinary_cents);
+      const limitCents = minimum ? ordinaryCents : maxCustomCents;
+      if (cents !== null && (cents <= 0n || (!allowOverpayment && (cents > limitCents || (minimum && cents === ordinaryCents))))) {
+        amount.setCustomValidity(minimum
+          ? '最低还款额须大于 0 且小于普通欠款，确保有剩余本金可转分期。'
+          : '还款金额须大于 0 且不超过本期账单与未出账可还上限。');
       }
       if (minimum) {
-        minimumPreview.textContent = cents !== null && cents > 0n && cents < debtCents
-          ? `本次扣款：${formatCents(cents)} ${currency}；剩余普通欠款转分期本金：${formatCents(debtCents - cents)} ${currency}（不含新分期利息和手续费）。`
+        minimumPreview.textContent = cents !== null && cents > 0n && cents < ordinaryCents
+          ? `本次扣款：${formatCents(cents)} ${currency}；剩余普通欠款转分期本金：${formatCents(ordinaryCents - cents)} ${currency}（不含新分期利息和手续费）。`
           : '输入机构实际最低还款额后，预览剩余普通欠款转分期本金。';
       } else if (cents !== null) {
+        const hasDebt = BigInt(options.actual_debt_cents ?? options.ordinary_cents) > 0n;
         preview.textContent = allowOverpayment
-          ? `本次信用卡还款：${formatCents(cents)} ${currency}，允许保留溢缴款；如需标记分期已还请选择分期还款，实际溢缴款以保存后余额为准。`
-          : `本次记录普通欠款还款：${formatCents(cents)} ${currency}。`;
+          ? (hasDebt
+            ? `本次信用卡还款：${formatCents(cents)} ${currency}，按账单日自动结清本期已出账分期，超出部分可结清下期待出账分期或保留为溢缴款。`
+            : `本次信用卡存入溢缴款：${formatCents(cents)} ${currency}，零欠款或正余额时不会自动标记分期已还。`)
+          : `本次信贷还款：${formatCents(cents)} ${currency}，按账单日自动结清本期已出账分期，上限 ${options.max_custom_amount} ${currency}。`;
       }
     }
     let message = '';
@@ -492,7 +499,8 @@
     else if (loading) message = '正在刷新还款选项…';
     else if (!options) message = '还款选项不可用，请重新选择信用账户或还款方式以重试。';
     else if (planned && !selected) message = '没有可偿还的有效分期计划；退款待核对或已全额退款计划不可还款。';
-    else if (!planned && !allowOverpayment && BigInt(options.ordinary_cents) <= 0n) message = '该信用账户当前没有可偿还的普通欠款。';
+    else if (minimum && BigInt(options.ordinary_cents) <= 0n) message = '该信用账户当前没有可转分期的普通欠款。';
+    else if (!planned && !minimum && !allowOverpayment && BigInt(options.max_custom_cents ?? options.ordinary_cents) <= 0n) message = '该信用账户当前没有可偿还的欠款或账单。';
     root.dataset.repaymentUnavailable = message;
     root.dispatchEvent(new Event('quick-entry-check'));
   };
@@ -505,7 +513,7 @@
     const priorPlan = plan.value;
     options = null;
     loading = !!accountId;
-    debt.textContent = accountId ? '正在读取普通欠款和分期计划…' : '';
+    debt.textContent = accountId ? '正在读取账单应还与分期计划…' : '';
     plan.replaceChildren();
     plansStatus.textContent = '';
     update();
@@ -524,7 +532,19 @@
       if (number !== requestNumber || !active() || to.value !== accountId || mode.value !== requestedMode) return false;
       if (!payload.ok || String(payload.account_id) !== accountId || payload.currency !== to.selectedOptions[0]?.dataset.currency) throw new Error(payload.error || payload.message || '还款选项与所选账户不一致。');
       options = payload;
-      debt.textContent = `可偿还普通欠款：${payload.ordinary_amount} ${payload.currency}（不含分期本金）。`;
+      const parts = [
+        `当前欠款 ${payload.actual_debt_amount} ${payload.currency}`,
+        `已出账应还 ${payload.due_total_amount} ${payload.currency}` + (payload.due_paid_cents !== '0' ? `（原应还 ${payload.due_billed_amount} / 已还 ${payload.due_paid_amount}）` : ''),
+        `未出账 ${payload.unbilled_total_amount} ${payload.currency}` + (payload.unbilled_paid_cents !== '0' ? `（已还 ${payload.unbilled_paid_amount}）` : ''),
+        `普通欠款 ${payload.ordinary_amount} ${payload.currency}`
+      ];
+      if (payload.due_total_cents === '0' && payload.settled_due_date) {
+        parts.push(`本期 ${payload.settled_due_date} 账单已还清（应还 ${payload.settled_billed_amount} / 已还 ${payload.settled_paid_amount}）`);
+      }
+      if (payload.overpayment_cents && payload.overpayment_cents !== '0') {
+        parts.push(`当前溢缴款 ${payload.overpayment_amount} ${payload.currency}`);
+      }
+      debt.textContent = `${parts.join(' · ')}。`;
       for (const value of payload.plans) {
         if (value.state !== 'active') continue;
         if (value.next_item_id == null) continue;
@@ -550,7 +570,7 @@
       }
     }
   };
-  const baseline = () => JSON.stringify([to.value, from.value, mode.value, plan.value, item.value, remaining.value, options?.ordinary_cents, amount.value]);
+  const baseline = () => JSON.stringify([to.value, from.value, mode.value, plan.value, item.value, remaining.value, options?.ordinary_cents, options?.due_total_cents, options?.max_custom_cents, amount.value]);
   root.harukaRefreshRepayments = refresh;
   root.harukaPrepareRepayment = async () => {
     const before = baseline();

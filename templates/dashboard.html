@@ -91,12 +91,15 @@
         <div class="min-w-0"><dt class="text-gray-600">已用 / 欠款</dt><dd class="font-mono font-semibold text-red-700 mt-0.5 break-all">{{ service.used }}</dd></div>
         <div class="min-w-0"><dt class="text-gray-600">剩余额度</dt><dd class="font-mono font-semibold text-green-800 mt-0.5 break-all">{{ service.available }}</dd></div>
       </dl>
+      {% if service.has_overpayment %}<p class="mt-1.5 text-xs font-medium text-green-700">当前溢缴款 <span class="font-mono">{{ service.overpayment }}</span></p>{% endif %}
       <div class="mt-2 flex items-center gap-2"><div class="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-gray-200"><div class="h-full {% if service.danger %}bg-red-600{% else %}bg-gray-500{% endif %}" style="width: {{ service.usage_percent }}%"></div></div><span class="text-xs text-gray-600">已用 {{ service.usage_percent }}%</span></div>
       <div class="mt-2 border-t border-gray-200 pt-2 text-sm">
         <section data-credit-unbilled class="flex flex-wrap items-baseline justify-between gap-1">
           <h4 class="text-gray-700">未出账总额</h4><p class="font-mono font-semibold break-all">{{ service.unbilled_total }}</p>
         </section>
         <p class="mt-1 text-xs text-gray-500">普通消费 {{ service.unbilled }} · 待出账分期 {{ service.unbilled_installment }}</p>
+        {% if service.has_unbilled_paid %}<p class="mt-0.5 text-xs text-green-700">未出账已还 <span class="font-mono">{{ service.unbilled_paid }}</span></p>{% endif %}
+        {% if service.has_prepayment %}<p class="mt-0.5 text-xs text-green-700">待抵扣预付款 <span class="font-mono">{{ service.prepayment }}</span></p>{% endif %}
         <section data-credit-installments class="mt-2">
           {% match service.next_installment %}
           {% when Some with (period) %}
@@ -108,13 +111,20 @@
         </section>
         <section data-credit-repayment class="mt-2 border-t border-gray-200 pt-2">
           <div class="flex flex-wrap items-baseline justify-between gap-1"><h4 class="font-semibold text-gray-900">已出账应还</h4><span class="font-mono font-bold text-red-700 break-all">{{ service.due_total }}</span></div>
+          {% if service.has_due_paid %}<p class="mt-0.5 text-xs text-gray-600">账单原应还 <span class="font-mono">{{ service.due_billed_total }}</span> · 已还 <span class="font-mono text-green-700">{{ service.due_paid_total }}</span></p>{% endif %}
           {% if service.due.is_empty() %}
-          <p class="mt-1 text-xs text-gray-600">暂无需还账单</p>
+            {% match service.latest_settled %}
+            {% when Some with (settled) %}
+            <p class="mt-1 text-xs text-green-700">本期账单已还清（{{ settled.due_date }} · 应还 <span class="font-mono">{{ settled.billed_total }}</span> / 已还 <span class="font-mono">{{ settled.paid_total }}</span>）</p>
+            {% when None %}
+            <p class="mt-1 text-xs text-gray-600">暂无需还账单</p>
+            {% endmatch %}
           {% else %}
           <div class="mt-1 space-y-2">
             {% for due in service.due %}
             <div data-credit-due class="border-l-2 {% if due.overdue %}border-red-600{% else %}border-gray-300{% endif %} bg-gray-50 px-2 py-1">
               <div class="flex flex-wrap items-baseline justify-between gap-1"><p class="text-xs font-semibold {% if due.overdue %}text-red-800{% else %}text-gray-700{% endif %}">{{ due.due_date }} 前还款{% if due.overdue %} · 已逾期{% endif %}</p><p class="font-mono font-semibold text-red-700 break-all">{{ due.total }}</p></div>
+              {% if due.has_paid %}<p class="mt-0.5 text-xs text-gray-500">原应还 <span class="font-mono">{{ due.billed_total }}</span> · 已还 <span class="font-mono text-green-700">{{ due.paid_total }}</span></p>{% endif %}
               <dl class="mt-1 grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 text-xs">
                 <div class="flex min-w-0 flex-wrap justify-between gap-1"><dt class="text-gray-600">普通消费</dt><dd class="font-mono break-all">{{ due.ordinary }}</dd></div>
                 <div class="flex min-w-0 flex-wrap justify-between gap-1"><dt class="text-gray-600">分期</dt><dd class="font-mono break-all">{{ due.installment }}</dd></div>

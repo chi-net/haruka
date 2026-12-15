@@ -245,31 +245,44 @@ fn investment_summary(
     })
 }
 
-struct CreditDueSummary {
-    due_date: String,
-    ordinary: String,
-    installment: String,
-    total: String,
-    overdue: bool,
+pub(crate) struct CreditDueSummary {
+    pub due_date: String,
+    pub billed_total: String,
+    pub paid_total: String,
+    pub has_paid: bool,
+    pub ordinary: String,
+    pub installment: String,
+    pub total: String,
+    pub overdue: bool,
 }
 
-struct CreditAccountSummary {
-    name: String,
-    kind: String,
-    used: String,
-    available: String,
-    limit: String,
-    unbilled: String,
-    unbilled_installment: String,
-    unbilled_total: String,
-    due: Vec<CreditDueSummary>,
-    due_total: String,
-    installment_principal: String,
-    next_installment: Option<CreditDueSummary>,
-    has_adjustments: bool,
-    has_future_entries: bool,
-    usage_percent: i64,
-    danger: bool,
+pub(crate) struct CreditAccountSummary {
+    pub name: String,
+    pub kind: String,
+    pub used: String,
+    pub available: String,
+    pub limit: String,
+    pub overpayment: String,
+    pub has_overpayment: bool,
+    pub prepayment: String,
+    pub has_prepayment: bool,
+    pub unbilled: String,
+    pub unbilled_installment: String,
+    pub unbilled_total: String,
+    pub unbilled_paid: String,
+    pub has_unbilled_paid: bool,
+    pub due: Vec<CreditDueSummary>,
+    pub due_total: String,
+    pub due_billed_total: String,
+    pub due_paid_total: String,
+    pub has_due_paid: bool,
+    pub latest_settled: Option<CreditDueSummary>,
+    pub installment_principal: String,
+    pub next_installment: Option<CreditDueSummary>,
+    pub has_adjustments: bool,
+    pub has_future_entries: bool,
+    pub usage_percent: i64,
+    pub danger: bool,
 }
 
 struct ReminderRow {
@@ -374,11 +387,68 @@ fn credit_due_summary(
 ) -> CreditDueSummary {
     CreditDueSummary {
         due_date: amount.due_date.format("%Y年%m月%d日").to_string(),
+        billed_total: currency::format(amount.billed_total, account_currency),
+        paid_total: currency::format(amount.paid_total, account_currency),
+        has_paid: amount.paid_total > 0,
         ordinary: currency::format(amount.ordinary, account_currency),
         installment: currency::format(amount.installment, account_currency),
         total: currency::format(amount.total, account_currency),
-        overdue: amount.due_date < today,
+        overdue: amount.total > 0 && amount.due_date < today,
     }
+}
+
+pub(crate) fn build_credit_account_summary(
+    name: String,
+    account: &account::Model,
+    balance: i64,
+    limit: i64,
+    statement: credit_statements::Statement,
+    today: NaiveDate,
+) -> HandlerResult<CreditAccountSummary> {
+    let amounts = credit_amounts(balance, limit);
+    let due_total = statement.due_total().map_err(err500)?;
+    let due_billed_total = statement.due_billed_total().map_err(err500)?;
+    let due_paid_total = statement.due_paid_total().map_err(err500)?;
+    let unbilled_total = statement.unbilled_total().map_err(err500)?;
+    let unbilled_paid = statement.unbilled_paid_total().map_err(err500)?;
+    let overpayment = balance.max(0);
+    let show_prepayment = balance <= 0 && statement.prepayment > 0;
+    Ok(CreditAccountSummary {
+        name,
+        kind: account_kind_label(&account.kind).into(),
+        used: currency::format(amounts.used, &account.currency),
+        available: currency::format(amounts.available, &account.currency),
+        limit: currency::format(limit, &account.currency),
+        overpayment: currency::format(overpayment, &account.currency),
+        has_overpayment: overpayment > 0,
+        prepayment: currency::format(statement.prepayment, &account.currency),
+        has_prepayment: show_prepayment,
+        unbilled: currency::format(statement.unbilled, &account.currency),
+        unbilled_installment: currency::format(statement.unbilled_installment, &account.currency),
+        unbilled_total: currency::format(unbilled_total, &account.currency),
+        unbilled_paid: currency::format(unbilled_paid, &account.currency),
+        has_unbilled_paid: unbilled_paid > 0,
+        due_total: currency::format(due_total, &account.currency),
+        due_billed_total: currency::format(due_billed_total, &account.currency),
+        due_paid_total: currency::format(due_paid_total, &account.currency),
+        has_due_paid: due_paid_total > 0,
+        due: statement
+            .due
+            .into_iter()
+            .map(|due| credit_due_summary(due, &account.currency, today))
+            .collect(),
+        latest_settled: statement
+            .latest_settled_due
+            .map(|due| credit_due_summary(due, &account.currency, today)),
+        installment_principal: currency::format(statement.installment_principal, &account.currency),
+        next_installment: statement
+            .next_installment
+            .map(|due| credit_due_summary(due, &account.currency, today)),
+        has_adjustments: statement.has_adjustments,
+        has_future_entries: statement.has_future_entries,
+        usage_percent: amounts.usage_percent,
+        danger: amounts.danger,
+    })
 }
 
 // Reuse the account balance rules against the same snapshot as the estimates.
@@ -591,60 +661,9 @@ pub async fn show(
                 continue;
             }
             let statement = statement.ok_or_else(|| err500("信用账户账单估算缺失"))?;
-            let amounts = credit_amounts(balance, limit);
-            let due_total = statement.due.iter().try_fold(0i64, |total, due| {
-                total
-                    .checked_add(due.total)
-                    .ok_or_else(|| err500("已出账应还金额超出范围"))
-            })?;
-            let ordinary_due = statement.due.iter().try_fold(0i64, |total, due| {
-                total
-                    .checked_add(due.ordinary)
-                    .ok_or_else(|| err500("已出账应还金额超出范围"))
-            })?;
-            // The account balance already nets every repayment and credit.
-            // Derive the remaining unbilled ordinary debt from balance minus
-            // installment principal and ordinary amount already billed.
-            let unbilled_residual = amounts
-                .used
-                .saturating_sub(statement.installment_principal)
-                .saturating_sub(ordinary_due)
-                .max(0);
-            credit_accounts.push(CreditAccountSummary {
-                name,
-                kind: account_kind_label(&account.kind).into(),
-                used: currency::format(amounts.used, &account.currency),
-                available: currency::format(amounts.available, &account.currency),
-                limit: currency::format(limit, &account.currency),
-                unbilled: currency::format(unbilled_residual, &account.currency),
-                unbilled_installment: currency::format(
-                    statement.unbilled_installment,
-                    &account.currency,
-                ),
-                unbilled_total: currency::format(
-                    unbilled_residual
-                        .checked_add(statement.unbilled_installment)
-                        .ok_or_else(|| err500("未出账金额超出范围"))?,
-                    &account.currency,
-                ),
-                due_total: currency::format(due_total, &account.currency),
-                due: statement
-                    .due
-                    .into_iter()
-                    .map(|due| credit_due_summary(due, &account.currency, today))
-                    .collect(),
-                installment_principal: currency::format(
-                    statement.installment_principal,
-                    &account.currency,
-                ),
-                next_installment: statement
-                    .next_installment
-                    .map(|due| credit_due_summary(due, &account.currency, today)),
-                has_adjustments: statement.has_adjustments,
-                has_future_entries: statement.has_future_entries,
-                usage_percent: amounts.usage_percent,
-                danger: amounts.danger,
-            });
+            credit_accounts.push(build_credit_account_summary(
+                name, account, balance, limit, statement, today,
+            )?);
         } else if account.kind == "investment" {
             let summary = investment_summary(
                 &dek,

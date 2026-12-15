@@ -10,7 +10,12 @@
     <button class="border rounded px-3 py-2" type="submit">查看欠款与计划</button>
   </form>
   {% if selected_id != 0 %}
-  <p>普通欠款：<strong>{{ currency }} {{ ordinary_amount }}</strong>（不含分期本金）</p>
+  <div class="rounded border bg-gray-50 p-3 text-sm space-y-1">
+    <p>当前欠款：<strong>{{ currency }} {{ actual_debt_amount }}</strong>{% if has_overpayment %} · <span class="text-green-700">当前溢缴款 {{ currency }} {{ overpayment_amount }}</span>{% endif %}</p>
+    <p>已出账应还：<strong>{{ currency }} {{ due_total_amount }}</strong>{% if has_due_paid %}（原应还 {{ currency }} {{ due_billed_amount }} · 已还 {{ currency }} {{ due_paid_amount }}）{% endif %}{% if due_total_amount == "0.00" && !settled_due_date.is_empty() %}（本期 {{ settled_due_date }} 账单已还清，应还 {{ currency }} {{ settled_billed_amount }} / 已还 {{ currency }} {{ settled_paid_amount }}）{% endif %}</p>
+    <p>未出账总额：<strong>{{ currency }} {{ unbilled_total_amount }}</strong>{% if has_unbilled_paid %}（已还 {{ currency }} {{ unbilled_paid_amount }}）{% endif %} · 普通欠款：<strong>{{ currency }} {{ ordinary_amount }}</strong>（不含分期本金）</p>
+    {% if !allow_overpayment %}<p class="text-xs text-gray-600">信贷服务不支持溢缴款，本次自定义还款上限为 <strong>{{ currency }} {{ max_custom_amount }}</strong>。</p>{% endif %}
+  </div>
   {% if sources.is_empty() %}
   <p role="alert">暂无同币种非信用还款账户，请先<a href="/accounts/new" class="text-blue-600">创建账户</a>。</p>
   {% else %}

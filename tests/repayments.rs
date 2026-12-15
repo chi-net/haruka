@@ -1210,3 +1210,351 @@ async fn savings_requires_a_target_and_freezes_the_linked_account() {
     assert_eq!(spent.status(), StatusCode::OK);
     assert_eq!(app.balance(savings).await, "CNY 40.00");
 }
+
+#[tokio::test]
+async fn credit_service_custom_repayment_covers_billed_installment_and_unbilled_together() {
+    use chrono::Datelike;
+
+    let app = TestApp::start().await;
+    let source = app.account("other", "CNY").await;
+    let today = chrono::Utc::now().date_naive();
+    let billing_day = today.day().min(28) as i32;
+    let service = app
+        .account_with_billing("credit_service", "CNY", billing_day)
+        .await;
+    app.force_balance(source, "5000").await;
+    // 3 期各 400：第 1 期已出账，第 2 期准备出账，第 3 期未来。
+    app.installment_bill(service, "1200", today + chrono::Duration::days(3))
+        .await;
+
+    // 只有分期、普通欠款为 0 时，花呗自定义还款上限应覆盖已出账+待出账分期（800），不能被锁死为 0。
+    let only_inst = app.options(service).await;
+    assert_eq!(only_inst["ordinary_cents"], "0");
+    assert_eq!(only_inst["due_total_cents"], "40000");
+    assert_eq!(only_inst["unbilled_total_cents"], "40000");
+    assert_eq!(only_inst["max_custom_cents"], "80000");
+
+    // 补记一笔已出账普通消费 250（happened_at = today - 1 day <= today，若今天==billing_day 则已出账；
+    // 即使不是当天，普通消费也会并入 due + unbilled）。
+    app.bill(service, "250").await;
+    let combined = app.options(service).await;
+    assert_eq!(combined["ordinary_cents"], "25000");
+    assert_eq!(combined["max_custom_cents"], "105000");
+
+    // 超过 1050 必须拒绝，不让花呗超还。
+    assert_eq!(
+        app.post(
+            "/repayments",
+            &TestApp::fields(source, service, "custom", "1051")
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // 一次性还 1050：自动结清第 1、2 期分期（800）并还清 250 普通消费，仅留第 3 期本金 400。
+    assert_eq!(
+        app.post(
+            "/repayments",
+            &TestApp::fields(source, service, "custom", "1050")
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(app.balance(source).await, "CNY 3950.00");
+    assert_eq!(app.balance(service).await, "CNY -400.00");
+    assert_eq!(
+        app.scalar("SELECT COUNT(*) AS value FROM installment_items WHERE paid_at IS NOT NULL")
+            .await,
+        2
+    );
+    let after = app.options(service).await;
+    assert_eq!(after["ordinary_cents"], "0");
+    assert_eq!(after["due_total_cents"], "0");
+    assert_eq!(after["unbilled_total_cents"], "0");
+    assert_eq!(after["max_custom_cents"], "0");
+}
+
+#[tokio::test]
+async fn custom_repayment_settles_multiple_billed_installments_sequentially_and_shows_paid_progress() {
+    use chrono::Datelike;
+
+    let app = TestApp::start().await;
+    let source = app.account("other", "CNY").await;
+    let today = chrono::Utc::now().date_naive();
+    let billing_day = today.day().min(28) as i32;
+    let card = app
+        .account_with_billing("credit_card", "CNY", billing_day)
+        .await;
+    app.force_balance(source, "5000").await;
+
+    // 记一笔已出账普通消费 200（40 天前消费，早已出账）和两笔当期已出账分期（300 与 400）。
+    assert_eq!(
+        app.post(
+            "/bills",
+            &[
+                ("account_id", card.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "200".into()),
+                ("category", "还款回归消费".into()),
+                ("note", "已出账普通".into()),
+                (
+                    "happened_at",
+                    (chrono::Utc::now() - chrono::Duration::days(40))
+                        .format("%Y-%m-%dT%H:%M")
+                        .to_string(),
+                ),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    app.installment_bill(card, "900", today + chrono::Duration::days(3))
+        .await;
+    app.installment_bill(card, "1200", today + chrono::Duration::days(3))
+        .await;
+
+    // 先还 500：覆盖已出账普通消费 200 并按序结清第一笔已出账分期 300！
+    assert_eq!(
+        app.post(
+            "/repayments",
+            &TestApp::fields(source, card, "custom", "500")
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.scalar("SELECT COUNT(*) AS value FROM installment_items WHERE paid_at IS NOT NULL")
+            .await,
+        1
+    );
+    let mid = app.options(card).await;
+    assert_eq!(mid["due_total_cents"], "40000");
+    assert_eq!(mid["due_billed_cents"], "70000");
+    assert_eq!(mid["due_paid_cents"], "30000");
+
+    let dashboard = app.get("/dashboard").await.text().await.unwrap();
+    assert!(dashboard.contains("账单原应还"));
+    assert!(dashboard.contains("CNY 700.00"));
+    assert!(dashboard.contains("CNY 300.00"));
+    assert!(dashboard.contains("CNY 400.00"));
+
+    // 再还 400：按序结清第二笔已出账分期 400！
+    assert_eq!(
+        app.post(
+            "/repayments",
+            &TestApp::fields(source, card, "custom", "400")
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.scalar("SELECT COUNT(*) AS value FROM installment_items WHERE paid_at IS NOT NULL")
+            .await,
+        2
+    );
+    let detail = app
+        .get(&format!("/accounts/{card}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(detail.contains("账单应还与已还估算"));
+    assert!(detail.contains("本期账单已还清"));
+    assert!(detail.contains("CNY 700.00"));
+}
+
+#[tokio::test]
+async fn ordinary_unbilled_refund_does_not_reduce_prior_billed_statement() {
+    use chrono::Datelike;
+
+    let app = TestApp::start().await;
+    let today = chrono::Utc::now().date_naive();
+    // 选昨天为账单日（1..=28），保证今天消费是未出账、40天前消费是已出账。
+    let billing_day = if today.day() > 1 {
+        (today.day() - 1).min(28) as i32
+    } else {
+        1
+    };
+    if today.day() == 1 {
+        // 1 号当天 today == billing_day 属于已出账，跳过日历边界；单元测试已固定日期完整覆盖。
+        return;
+    }
+    let card = app
+        .account_with_billing("credit_card", "CNY", billing_day)
+        .await;
+    assert_eq!(
+        app.post(
+            "/bills",
+            &[
+                ("account_id", card.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "500".into()),
+                ("category", "还款回归消费".into()),
+                ("note", "上期消费".into()),
+                (
+                    "happened_at",
+                    (chrono::Utc::now() - chrono::Duration::days(40))
+                        .format("%Y-%m-%dT%H:%M")
+                        .to_string(),
+                ),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.post(
+            "/bills",
+            &[
+                ("account_id", card.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "300".into()),
+                ("category", "还款回归消费".into()),
+                ("note", "未出账消费".into()),
+                (
+                    "happened_at",
+                    (chrono::Utc::now() - chrono::Duration::minutes(10))
+                        .format("%Y-%m-%dT%H:%M")
+                        .to_string(),
+                ),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let unbilled_bill = app
+        .scalar("SELECT MAX(id) AS value FROM bills")
+        .await;
+    assert_eq!(
+        app.post(
+            &format!("/bills/{unbilled_bill}/refund"),
+            &[
+                ("mode", "full".into()),
+                ("amount", String::new()),
+                (
+                    "happened_at",
+                    (chrono::Utc::now() - chrono::Duration::minutes(1))
+                        .format("%Y-%m-%dT%H:%M")
+                        .to_string(),
+                ),
+                ("note", "未出账全额退款".into()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+
+    let options = app.options(card).await;
+    assert_eq!(options["due_total_cents"], "50000");
+    assert_eq!(options["unbilled_total_cents"], "0");
+    assert_eq!(options["ordinary_cents"], "50000");
+}
+
+#[tokio::test]
+async fn credit_card_overpayment_at_zero_or_positive_balance_does_not_settle_installments() {
+    use chrono::Datelike;
+
+    let app = TestApp::start().await;
+    let source = app.account("other", "CNY").await;
+    let today = chrono::Utc::now().date_naive();
+    let billing_day = today.day().min(28) as i32;
+    let card = app
+        .account_with_billing("credit_card", "CNY", billing_day)
+        .await;
+    app.force_balance(source, "5000").await;
+    app.installment_bill(card, "600", today + chrono::Duration::days(3))
+        .await;
+    // 先把信用卡余额调成正余额 +100（溢缴款），再存 200 溢缴款，不得自动标记未还分期为已还。
+    app.force_balance(card, "100").await;
+    assert_eq!(
+        app.post(
+            "/repayments",
+            &TestApp::fields(source, card, "custom", "200")
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(app.balance(card).await, "CNY 300.00");
+    assert_eq!(
+        app.scalar("SELECT COUNT(*) AS value FROM installment_items WHERE paid_at IS NOT NULL")
+            .await,
+        0
+    );
+    let options = app.options(card).await;
+    assert_eq!(options["overpayment_cents"], "30000");
+    let dashboard = app.get("/dashboard").await.text().await.unwrap();
+    assert!(dashboard.contains("当前溢缴款"));
+    assert!(dashboard.contains("CNY 300.00"));
+    let detail = app
+        .get(&format!("/accounts/{card}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(detail.contains("当前溢缴款"));
+    assert!(detail.contains("CNY 300.00"));
+}
+
+#[tokio::test]
+async fn installment_amount_edit_enforces_credit_limit_and_credit_service_zero_cap() {
+    use chrono::Datelike;
+
+    let app = TestApp::start().await;
+    let source = app.account("other", "CNY").await;
+    let today = chrono::Utc::now().date_naive();
+    let billing_day = today.day().min(28) as i32;
+    let service = app
+        .account_with_billing("credit_service", "CNY", billing_day)
+        .await;
+    app.force_balance(source, "5000").await;
+    app.installment_bill(service, "900", today + chrono::Duration::days(3))
+        .await;
+    let item1 = app
+        .scalar("SELECT MIN(id) AS value FROM installment_items")
+        .await;
+
+    // 调高期次金额使余额跌破 -10000（授信额度 10000）必须拒绝。
+    assert_eq!(
+        app.post(
+            &format!("/installments/1/items/{item1}/amount"),
+            &[("amount", "10000.00".into())]
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(app.balance(service).await, "CNY -900.00");
+
+    // 全部结清后再把已还期回调低金额，会使信贷服务余额大于 0，必须拒绝。
+    let options = app.options(service).await;
+    let plan = options["plans"][0]["id"].as_i64().unwrap();
+    let mut all = TestApp::fields(source, service, "installment_all", "");
+    all.extend([
+        ("plan_id", plan.to_string()),
+        ("remaining_cents", "90000".into()),
+    ]);
+    assert_eq!(
+        app.post("/repayments", &all).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(app.balance(service).await, "CNY 0.00");
+    assert_eq!(
+        app.post(
+            &format!("/installments/1/items/{item1}/amount"),
+            &[("amount", "200.00".into())]
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(app.balance(service).await, "CNY 0.00");
+}
