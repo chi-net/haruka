@@ -1724,3 +1724,267 @@ async fn billing_cutoff_modes_configure_and_split_billed_and_unbilled_accurately
     assert!(dashboard.contains("账单日当天计入下期"));
     assert!(dashboard.contains("账单日当天计入本期"));
 }
+
+#[tokio::test]
+async fn savings_switch_account_transfers_frozen_funds_and_accounts_page_shows_available_and_total() {
+    let app = TestApp::start().await;
+    let acc_a = app.asset_account("CNY").await;
+    let acc_b = app.asset_account("CNY").await;
+    let acc_usd = app.asset_account("USD").await;
+    let card = app.account("credit_card", "CNY").await;
+    app.force_balance(acc_a, "200").await;
+    app.force_balance(acc_b, "30").await;
+
+    // 在 acc_a 上创建两个共用账户的攒钱项目：P1（资金目标 100）和 P2（实体物品 80）。
+    for (name, kind, target) in [("应急金", "fund", "100"), ("耳机", "item", "80")] {
+        assert_eq!(
+            app.post(
+                "/savings",
+                &[
+                    ("name", name.into()),
+                    ("kind", kind.into()),
+                    ("target_amount", target.into()),
+                    ("account_id", acc_a.to_string()),
+                    ("note", String::new()),
+                    ("auto_enabled", "false".into()),
+                    ("amount", String::new()),
+                    ("cycle", "month".into()),
+                    ("next_run_at", String::new()),
+                    ("end_at", String::new()),
+                ],
+            )
+            .await
+            .status(),
+            StatusCode::SEE_OTHER
+        );
+    }
+    let p1 = app
+        .scalar("SELECT MIN(id) AS value FROM savings_projects")
+        .await;
+    let p2 = app
+        .scalar("SELECT MAX(id) AS value FROM savings_projects")
+        .await;
+
+    // P1 存入 60，P2 存入 50；总冻结 110，acc_a 可用余额剩 90。
+    assert_eq!(
+        app.post(
+            "/savings/deposit",
+            &[("project_id", p1.to_string()), ("amount", "60".into())]
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        app.post(
+            "/savings/deposit",
+            &[("project_id", p2.to_string()), ("amount", "50".into())]
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    // 多项目共享账户校验：P2 再试图存 100（超出剩余未冻结余额 90）必须拒绝。
+    assert_eq!(
+        app.post(
+            "/savings/deposit",
+            &[("project_id", p2.to_string()), ("amount", "100".into())]
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // 验证 /accounts 列表页和 /accounts/{acc_a} 详情页均展示可用金额与实际总金额。
+    let accounts_page = app.get("/accounts").await.text().await.unwrap();
+    assert!(accounts_page.contains("可用金额"));
+    assert!(accounts_page.contains("实际总金额"));
+    assert!(accounts_page.contains("CNY 90.00"));
+    assert!(accounts_page.contains("CNY 200.00"));
+    assert!(accounts_page.contains("冻结 CNY 110.00"));
+
+    let detail_a = app
+        .get(&format!("/accounts/{acc_a}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(detail_a.contains("可用金额"));
+    assert!(detail_a.contains("实际总金额"));
+    assert!(detail_a.contains("CNY 90.00"));
+    assert!(detail_a.contains("CNY 200.00"));
+    assert!(detail_a.contains("攒钱冻结 CNY 110.00"));
+
+    let edit_fields = |target_account: i64| {
+        vec![
+            ("name", "应急金".into()),
+            ("kind", "fund".into()),
+            ("target_amount", "100".into()),
+            ("account_id", target_account.to_string()),
+            ("note", "切换到 B".into()),
+            ("auto_enabled", "false".into()),
+            ("amount", String::new()),
+            ("cycle", "month".into()),
+            ("next_run_at", String::new()),
+            ("end_at", String::new()),
+        ]
+    };
+
+    // 切换到异币种账户或信用账户必须拒绝。
+    assert_eq!(
+        app.post(&format!("/savings/{p1}/edit"), &edit_fields(acc_usd))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        app.post(&format!("/savings/{p1}/edit"), &edit_fields(card))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(app.scalar("SELECT COUNT(*) AS value FROM transfers").await, 0);
+
+    // 切换 P1（已冻结 60，目标 100）到同币种账户 acc_b：自动转账 60，且不会误判目标达成。
+    assert_eq!(
+        app.post(&format!("/savings/{p1}/edit"), &edit_fields(acc_b))
+            .await
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(app.scalar("SELECT COUNT(*) AS value FROM transfers").await, 1);
+    assert_eq!(
+        app.text(&format!("SELECT status AS value FROM savings_projects WHERE id = {p1}"))
+            .await,
+        "active"
+    );
+    assert_eq!(
+        app.scalar(&format!("SELECT account_id AS value FROM savings_projects WHERE id = {p1}"))
+            .await,
+        acc_b
+    );
+
+    // 切换后：acc_a 总 140（冻 50，可用 90）；acc_b 总 90（冻 60，可用 30）。
+    assert_eq!(app.balance(acc_a).await, "CNY 140.00");
+    assert_eq!(app.balance(acc_b).await, "CNY 90.00");
+    let summary_a = app
+        .get(&format!("/accounts/{acc_a}/balance-summary"))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(summary_a["balance"], "CNY 140.00");
+    assert_eq!(summary_a["available_balance"], "CNY 90.00");
+    assert_eq!(summary_a["reserved_balance"], "CNY 50.00");
+    let summary_b = app
+        .get(&format!("/accounts/{acc_b}/balance-summary"))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(summary_b["balance"], "CNY 90.00");
+    assert_eq!(summary_b["available_balance"], "CNY 30.00");
+    assert_eq!(summary_b["reserved_balance"], "CNY 60.00");
+
+    // 新账户 acc_b 冻结的 60 不可被普通支出动用：花 40 必须拒绝，花 20 允许。
+    let over_spend = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", acc_b.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "40".into()),
+                ("category", "还款回归消费".into()),
+                ("note", String::new()),
+                (
+                    "happened_at",
+                    (chrono::Utc::now() - chrono::Duration::minutes(1))
+                        .format("%Y-%m-%dT%H:%M")
+                        .to_string(),
+                ),
+            ],
+        )
+        .await;
+    assert_eq!(over_spend.status(), StatusCode::BAD_REQUEST);
+
+    let ok_spend = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", acc_b.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "20".into()),
+                ("category", "还款回归消费".into()),
+                ("note", String::new()),
+                (
+                    "happened_at",
+                    (chrono::Utc::now() - chrono::Duration::minutes(1))
+                        .format("%Y-%m-%dT%H:%M")
+                        .to_string(),
+                ),
+            ],
+        )
+        .await;
+    assert_eq!(ok_spend.status(), StatusCode::OK);
+    assert_eq!(app.balance(acc_b).await, "CNY 70.00");
+
+    // 删除该笔自动转账会使 acc_b 跌破冻结金额 60，必须拒绝。
+    let transfer_id = app.scalar("SELECT MAX(id) AS value FROM transfers").await;
+    assert_eq!(
+        app.post(&format!("/transfers/{transfer_id}/delete"), &[])
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // 切换一个冻结金额为 0 的攒钱项目，不应产生多余的零金额转账。
+    assert_eq!(
+        app.post(
+            "/savings",
+            &[
+                ("name", "零冻结计划".into()),
+                ("kind", "item".into()),
+                ("target_amount", "50".into()),
+                ("account_id", acc_a.to_string()),
+                ("note", String::new()),
+                ("auto_enabled", "false".into()),
+                ("amount", String::new()),
+                ("cycle", "month".into()),
+                ("next_run_at", String::new()),
+                ("end_at", String::new()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    let p3 = app
+        .scalar("SELECT MAX(id) AS value FROM savings_projects")
+        .await;
+    assert_eq!(
+        app.post(
+            &format!("/savings/{p3}/edit"),
+            &[
+                ("name", "零冻结计划".into()),
+                ("kind", "item".into()),
+                ("target_amount", "50".into()),
+                ("account_id", acc_b.to_string()),
+                ("note", String::new()),
+                ("auto_enabled", "false".into()),
+                ("amount", String::new()),
+                ("cycle", "month".into()),
+                ("next_run_at", String::new()),
+                ("end_at", String::new()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(app.scalar("SELECT COUNT(*) AS value FROM transfers").await, 1);
+    assert_eq!(
+        app.scalar(&format!("SELECT account_id AS value FROM savings_projects WHERE id = {p3}"))
+            .await,
+        acc_b
+    );
+}

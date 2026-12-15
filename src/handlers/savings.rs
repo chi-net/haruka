@@ -16,7 +16,7 @@ use std::{collections::HashMap, str::FromStr};
 
 use crate::{
     crypto, currency,
-    entity::{account, account_detail, meta, savings_project},
+    entity::{account, account_detail, meta, savings_project, transfer},
     AppState, SessionDek,
 };
 
@@ -90,6 +90,8 @@ struct SavingsFormTemplate {
     target_amount: String,
     account_name: String,
     account_id: i64,
+    saved_balance: String,
+    has_saved: bool,
     note: String,
     auto_enabled: bool,
     amount: String,
@@ -366,17 +368,17 @@ async fn load_project(state: &AppState, id: i64) -> HandlerResult<savings_projec
         .ok_or((StatusCode::NOT_FOUND, "攒钱项目不存在".into()))
 }
 
-async fn reconcile_fund_goal(
-    state: &AppState,
+async fn reconcile_fund_goal<C: ConnectionTrait>(
+    db: &C,
     dek: &crypto::Dek,
     project: &mut savings_project::Model,
-    balance: i64,
+    saved: i64,
 ) -> HandlerResult<bool> {
     if project.status != "active" || project.kind != "fund" {
         return Ok(false);
     }
     let target = crypto::decrypt_cents(dek, &project.target_amount);
-    if target <= 0 || balance < target {
+    if target <= 0 || saved < target {
         return Ok(false);
     }
     let mut active = project.clone().into_active_model();
@@ -386,17 +388,17 @@ async fn reconcile_fund_goal(
     active.realized_note = Set(crypto::encrypt(dek, "资金目标达成".as_bytes()));
     active.auto_enabled = Set(false);
     active.next_run_at = Set(None);
-    *project = active.update(&state.db).await.map_err(err500)?;
+    *project = active.update(db).await.map_err(err500)?;
     Ok(true)
 }
 
-async fn validate_account(
-    state: &AppState,
+async fn validate_account_on<C: ConnectionTrait>(
+    db: &C,
     account_id: i64,
     label: &str,
 ) -> HandlerResult<account::Model> {
     let account = account::Entity::find_by_id(account_id)
-        .one(&state.db)
+        .one(db)
         .await
         .map_err(err500)?
         .ok_or_else(|| bad_request(&format!("{label}不存在")))?;
@@ -406,6 +408,14 @@ async fn validate_account(
         )));
     }
     Ok(account)
+}
+
+async fn validate_account(
+    state: &AppState,
+    account_id: i64,
+    label: &str,
+) -> HandlerResult<account::Model> {
+    validate_account_on(&state.db, account_id, label).await
 }
 
 async fn parse_auto(
@@ -452,7 +462,7 @@ pub async fn list(
             .find(|account| account.id == project.account_id)
             .ok_or_else(|| err500("攒钱附属账户不存在"))?;
         let saved = saved_amount(project, &dek);
-        reconcile_fund_goal(&state, &dek, project, saved).await?;
+        reconcile_fund_goal(&state.db, &dek, project, saved).await?;
         let amount = crypto::decrypt_cents(&dek, &project.amount);
         let target = crypto::decrypt_cents(&dek, &project.target_amount);
         let realized = project.status == "realized";
@@ -546,6 +556,8 @@ pub async fn new_form(
         target_amount: String::new(),
         account_name: String::new(),
         account_id: 0,
+        saved_balance: String::new(),
+        has_saved: false,
         note: String::new(),
         auto_enabled: false,
         amount: String::new(),
@@ -603,7 +615,7 @@ pub async fn create(
     .await
     .map_err(err500)?;
     let saved = saved_amount(&project, &dek);
-    reconcile_fund_goal(&state, &dek, &mut project, saved).await?;
+    reconcile_fund_goal(&state.db, &dek, &mut project, saved).await?;
     Ok(Redirect::to("/savings"))
 }
 
@@ -633,7 +645,17 @@ pub async fn edit_form(
         .into_iter()
         .map(|detail| (detail.account_id, detail))
         .collect();
-    let mut names = super::bills::account_display_names(&dek, &accounts, &details);
+    let names = super::bills::account_display_names(&dek, &accounts, &details);
+    let saved = saved_amount(&project, &dek);
+    let savings_accounts = accounts
+        .into_iter()
+        .filter(|candidate| is_eligible(candidate) && candidate.currency == account.currency)
+        .map(|candidate| AccountOption {
+            id: candidate.id,
+            name: names.get(&candidate.id).cloned().unwrap_or_default(),
+            currency: candidate.currency,
+        })
+        .collect();
     let html = SavingsFormTemplate {
         heading: "编辑攒钱项目".into(),
         action: format!("/savings/{id}/edit"),
@@ -644,8 +666,10 @@ pub async fn edit_form(
         } else {
             String::new()
         },
-        account_name: names.remove(&account.id).unwrap_or_default(),
+        account_name: names.get(&account.id).cloned().unwrap_or_default(),
         account_id: account.id,
+        saved_balance: currency::format(saved, &account.currency),
+        has_saved: saved > 0,
         note: crypto::decrypt_string(&dek, &project.note),
         auto_enabled: project.auto_enabled,
         amount: super::fmt_cents(crypto::decrypt_cents(&dek, &project.amount)),
@@ -658,7 +682,7 @@ pub async fn edit_form(
             .end_at
             .map(|at| at.format(TIME_FMT).to_string())
             .unwrap_or_default(),
-        savings_accounts: Vec::new(),
+        savings_accounts,
         edit: true,
     }
     .render()
@@ -673,15 +697,29 @@ pub async fn update(
     Form(form): Form<SavingsFormData>,
 ) -> HandlerResult<Redirect> {
     let _guard = state.balance_writes.lock().await;
-    let project = load_project(&state, id).await?;
+    let tx = state.db.begin().await.map_err(err500)?;
+    let project = savings_project::Entity::find_by_id(id)
+        .one(&tx)
+        .await
+        .map_err(err500)?
+        .ok_or((StatusCode::NOT_FOUND, "攒钱项目不存在".into()))?;
     if project.status == "realized" {
         return Err(bad_request("已兑现或已达成目标的项目不可编辑"));
     }
-    let savings_account = account::Entity::find_by_id(project.account_id)
-        .one(&state.db)
+    let old_account = account::Entity::find_by_id(project.account_id)
+        .one(&tx)
         .await
         .map_err(err500)?
         .ok_or_else(|| err500("攒钱附属账户不存在"))?;
+    let new_account = if form.account_id == old_account.id {
+        old_account.clone()
+    } else {
+        let target = validate_account_on(&tx, form.account_id, "新攒钱账户").await?;
+        if target.currency != old_account.currency {
+            return Err(bad_request("切换攒钱账户必须使用相同货币"));
+        }
+        target
+    };
     let name = form.name.trim();
     if name.is_empty() || name.chars().count() > 100 {
         return Err(bad_request("项目名必须为 1 到 100 个字符"));
@@ -692,9 +730,46 @@ pub async fn update(
     if form.note.chars().count() > 1000 {
         return Err(bad_request("说明不能超过 1000 个字符"));
     }
+    let saved = saved_amount(&project, &dek);
+    if new_account.id != old_account.id && saved > 0 {
+        let old_balance = super::accounts::current_balance_on(&tx, &dek, old_account.id).await?;
+        let old_total_reserved = saved_amount_on(&tx, &dek, old_account.id).await?;
+        let old_other_reserved = old_total_reserved.saturating_sub(saved);
+        let projected_old = old_balance
+            .checked_sub(saved)
+            .ok_or_else(|| bad_request("余额超出范围"))?;
+        if projected_old < 0 || projected_old < old_other_reserved {
+            return Err(bad_request("原附属账户余额不足以转出当前冻结金额"));
+        }
+        let new_balance = super::accounts::current_balance_on(&tx, &dek, new_account.id).await?;
+        new_balance
+            .checked_add(saved)
+            .ok_or_else(|| bad_request("新账户余额超出范围"))?;
+        let now = chrono::Utc::now();
+        transfer::ActiveModel {
+            from_account_id: Set(old_account.id),
+            to_account_id: Set(new_account.id),
+            amount: Set(crypto::encrypt_cents(&dek, saved)),
+            to_amount: Set(crypto::encrypt_cents(&dek, saved)),
+            fee_rate_bps: Set(crypto::encrypt_cents(&dek, 0)),
+            fee_amount: Set(crypto::encrypt_cents(&dek, 0)),
+            fee_bill_id: Set(None),
+            note: Set(crypto::encrypt(
+                &dek,
+                format!("攒钱切换账户：{name}").as_bytes(),
+            )),
+            happened_at: Set(now.naive_utc()),
+            created_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&tx)
+        .await
+        .map_err(err500)?;
+    }
     let mut active = project.into_active_model();
     active.name = Set(crypto::encrypt(&dek, name.as_bytes()));
     active.kind = Set(kind);
+    active.account_id = Set(new_account.id);
     active.target_amount = Set(if target_cents > 0 {
         crypto::encrypt_cents(&dek, target_cents)
     } else {
@@ -711,9 +786,9 @@ pub async fn update(
     active.end_at = Set(end_at);
     active.auto_enabled = Set(auto_enabled);
     active.note = Set(crypto::encrypt(&dek, form.note.trim().as_bytes()));
-    let mut project = active.update(&state.db).await.map_err(err500)?;
-    let balance = super::accounts::current_balance(&state, &dek, savings_account.id).await?;
-    reconcile_fund_goal(&state, &dek, &mut project, balance).await?;
+    let mut project = active.update(&tx).await.map_err(err500)?;
+    reconcile_fund_goal(&tx, &dek, &mut project, saved).await?;
+    tx.commit().await.map_err(err500)?;
     Ok(Redirect::to("/savings"))
 }
 
@@ -774,7 +849,8 @@ async fn allocate_to_project(
     let amount = parse_amount(amount_input, "存入金额")?;
     let balance = super::accounts::current_balance(state, dek, savings.id).await?;
     let saved = saved_amount(&project, dek);
-    let available = balance.saturating_sub(saved).max(0);
+    let total_reserved = saved_amount_on(&state.db, dek, savings.id).await?;
+    let available = balance.saturating_sub(total_reserved).max(0);
     if amount > available {
         return Err(bad_request("存入金额超过附属账户未冻结余额"));
     }
@@ -785,7 +861,7 @@ async fn allocate_to_project(
     active.saved_amount = Set(crypto::encrypt_cents(dek, new_saved));
     active.update(&state.db).await.map_err(err500)?;
     if let Ok(mut refreshed) = load_project(state, project_id).await {
-        reconcile_fund_goal(state, dek, &mut refreshed, new_saved).await?;
+        reconcile_fund_goal(&state.db, dek, &mut refreshed, new_saved).await?;
     }
     Ok(())
 }
@@ -888,12 +964,13 @@ pub async fn run_due(
         }
         let saved = saved_amount(&project, &dek);
         let balance = super::accounts::current_balance(&state, &dek, savings.id).await?;
+        let total_reserved = saved_amount_on(&state.db, &dek, savings.id).await?;
         if project.kind == "fund" {
             let target = crypto::decrypt_cents(&dek, &project.target_amount);
             if saved >= target {
                 let mut refreshed = project.clone();
                 if let Err((_, error)) =
-                    reconcile_fund_goal(&state, &dek, &mut refreshed, saved).await
+                    reconcile_fund_goal(&state.db, &dek, &mut refreshed, saved).await
                 {
                     failures.push(format!("{name}：{error}"));
                 }
@@ -901,7 +978,7 @@ pub async fn run_due(
             }
             amount = amount.min(target - saved);
         }
-        let available = balance.saturating_sub(saved).max(0);
+        let available = balance.saturating_sub(total_reserved).max(0);
         amount = amount.min(available);
         if amount <= 0 {
             failures.push(format!("{name}：附属账户未冻结余额不足"));
@@ -920,7 +997,7 @@ pub async fn run_due(
         active.update(&state.db).await.map_err(err500)?;
         executed += 1;
         if let Ok(mut refreshed) = load_project(&state, project.id).await {
-            reconcile_fund_goal(&state, &dek, &mut refreshed, saved + amount).await?;
+            reconcile_fund_goal(&state.db, &dek, &mut refreshed, saved + amount).await?;
         }
     }
     let message = if executed == 0 && failures.is_empty() {

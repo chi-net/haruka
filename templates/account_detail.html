@@ -34,7 +34,10 @@
 </section>
 
 <section class="grid grid-cols-2 lg:grid-cols-3 gap-3 mb-5">
-  <div class="bg-blue-50 rounded-lg border border-blue-200 p-3"><div class="text-xs text-blue-700">当前余额</div><div class="font-mono text-lg mt-1">{{ balance }}</div></div>
+  {% if show_available %}
+  <div class="bg-emerald-50 rounded-lg border border-emerald-200 p-3"><div class="text-xs text-emerald-700">可用金额</div><div class="font-mono text-lg mt-1">{{ available_balance }}</div>{% if has_reserved %}<div class="text-xs text-amber-700 mt-1">攒钱冻结 {{ reserved_balance }}</div>{% endif %}</div>
+  {% endif %}
+  <div class="bg-blue-50 rounded-lg border border-blue-200 p-3"><div class="text-xs text-blue-700">实际总金额</div><div class="font-mono text-lg mt-1">{{ balance }}</div></div>
   <div class="bg-white rounded-lg border border-gray-200 p-3"><div class="text-xs text-gray-500">{{ month_label }}收入</div><div class="font-mono text-green-600 mt-1">+{{ month_income }}</div></div>
   <div class="bg-white rounded-lg border border-gray-200 p-3"><div class="text-xs text-gray-500">{{ month_label }}支出</div><div class="font-mono text-red-600 mt-1">-{{ month_expense }}</div></div>
   <div class="bg-white rounded-lg border border-gray-200 p-3"><div class="text-xs text-gray-500">{{ month_label }}结余</div><div class="font-mono mt-1">{{ month_net }}</div></div>

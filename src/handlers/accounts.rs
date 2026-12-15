@@ -24,7 +24,7 @@ use crate::{
     crypto, currency,
     entity::{
         account, account_detail, balance_adjustment, bill, debt_person, debt_record, debt_request,
-        installment_item, installment_plan, subscription, transfer,
+        installment_item, installment_plan, savings_project, subscription, transfer,
     },
     AppState, SessionDek,
 };
@@ -57,6 +57,9 @@ struct AccountRow {
     credit_summary: String,
     note: String,
     balance: String,
+    available_balance: String,
+    reserved_balance: String,
+    has_reserved: bool,
 }
 
 #[derive(Serialize)]
@@ -65,6 +68,10 @@ pub struct AccountBalanceResponse {
     account_id: i64,
     balance: String,
     balance_cents: String,
+    available_balance: String,
+    available_cents: String,
+    reserved_balance: String,
+    reserved_cents: String,
     currency: String,
     kind: String,
     can_transfer_out: bool,
@@ -98,6 +105,10 @@ struct AccountDetailTemplate {
     transfer_fee_rate: String,
     created_at: String,
     balance: String,
+    available_balance: String,
+    reserved_balance: String,
+    show_available: bool,
+    has_reserved: bool,
     month_label: String,
     time_zone: String,
     month_income: String,
@@ -588,6 +599,7 @@ pub async fn balance_summary(
         .ok_or((StatusCode::NOT_FOUND, "账户不存在".into()))?;
     let balance = current_balance(&state, &dek, id).await?;
     let reserved = super::savings::saved_amount_on(&state.db, &dek, id).await?;
+    let available = balance.saturating_sub(reserved);
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(AccountBalanceResponse {
@@ -595,6 +607,10 @@ pub async fn balance_summary(
             account_id: id,
             balance: currency::format(balance, &account.currency),
             balance_cents: balance.to_string(),
+            available_balance: currency::format(available, &account.currency),
+            available_cents: available.to_string(),
+            reserved_balance: currency::format(reserved, &account.currency),
+            reserved_cents: reserved.to_string(),
             can_transfer_out: balance > 0
                 && crate::investment_funds::is_money_account(&account)
                 && account.kind != "credit_service"
@@ -767,6 +783,18 @@ pub async fn list(
         );
     }
     crate::investment_funds::roll_up_balances(&accounts, &mut net)?;
+    let savings_projects = savings_project::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(err500)?;
+    let mut reserved_by_account: HashMap<i64, i64> = HashMap::new();
+    for project in &savings_projects {
+        let saved = super::savings::saved_amount(project, &dek);
+        if saved > 0 {
+            let entry = reserved_by_account.entry(project.account_id).or_default();
+            *entry = entry.saturating_add(saved);
+        }
+    }
 
     let today = time_zone.today();
     let rows = accounts
@@ -777,6 +805,15 @@ pub async fn list(
             let credit_summary = detail
                 .map(|item| credit_summary(&account.kind, item, &dek, &account.currency, today))
                 .unwrap_or_default();
+            let total_cents = net.get(&account.id).copied().unwrap_or_default();
+            let reserved_cents = reserved_by_account
+                .get(&account.id)
+                .copied()
+                .unwrap_or_default();
+            let available_balance = currency::format(
+                total_cents.saturating_sub(reserved_cents),
+                &account.currency,
+            );
             AccountRow {
                 id: account.id,
                 name: super::bills::account_display_name(&dek, &account, detail),
@@ -784,10 +821,10 @@ pub async fn list(
                 is_investment: account.kind == "investment",
                 credit_summary,
                 note: crypto::decrypt_string(&dek, &account.note),
-                balance: currency::format(
-                    net.get(&account.id).copied().unwrap_or_default(),
-                    &account.currency,
-                ),
+                balance: currency::format(total_cents, &account.currency),
+                available_balance,
+                reserved_balance: currency::format(reserved_cents, &account.currency),
+                has_reserved: reserved_cents > 0,
             }
         })
         .collect::<Vec<_>>();
@@ -875,6 +912,12 @@ pub async fn detail(
     )?
     .checked_add(crypto::decrypt_cents(&dek, &account.balance_offset))
     .ok_or_else(|| err500("账户余额超出范围"))?;
+    let reserved = super::savings::saved_amount_on(&state.db, &dek, account.id).await?;
+    let show_available = matches!(
+        account.kind.as_str(),
+        "payment" | "bank" | "stored_value" | "other"
+    );
+    let available = balance.saturating_sub(reserved);
     let credit_statement = if matches!(account.kind.as_str(), "credit_card" | "credit_service") {
         let limit = detail
             .as_ref()
@@ -1219,6 +1262,10 @@ pub async fn detail(
         note: crypto::decrypt_string(&dek, &account.note),
         created_at: account.created_at.format("%Y-%m-%dT%H:%M").to_string(),
         balance: currency::format(balance, &account.currency),
+        available_balance: currency::format(available, &account.currency),
+        reserved_balance: currency::format(reserved, &account.currency),
+        show_available,
+        has_reserved: reserved > 0,
         month_label: format!("{} 年 {} 月", today.year(), today.month()),
         time_zone: time_zone.0.name().into(),
         month_income: currency::format(month_income, &account.currency),

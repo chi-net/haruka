@@ -29,10 +29,15 @@
   {% if edit %}
   <div>
     <label class="mb-1 block text-sm text-gray-600">攒钱账户</label>
-    <div class="rounded border border-gray-200 bg-gray-50 px-3 py-2 text-sm">{{ account_name }}</div>
-    <p class="mt-1 text-xs text-gray-500">项目创建后不能更换攒钱账户；如需更换，请先清空并删除项目。</p>
+    <select name="account_id" required class="w-full rounded border bg-white px-3 py-2 text-sm">
+      {% for account in savings_accounts %}<option value="{{ account.id }}" {% if account.id == account_id %}selected{% endif %}>{{ account.name }} · {{ account.currency }}</option>{% endfor %}
+    </select>
+    {% if has_saved %}
+    <p class="mt-1 text-xs text-gray-500">当前账户：{{ account_name }}（本项目已冻结 {{ saved_balance }}）。切换为其他同币种普通账户后，系统会自动生成一笔转账，把已冻结资金转入新账户继续冻结。</p>
+    {% else %}
+    <p class="mt-1 text-xs text-gray-500">支持切换为其他同币种普通账户；后续已有冻结金额时切换会自动将冻结资金转入新账户。</p>
+    {% endif %}
   </div>
-  <input type="hidden" name="account_id" value="{{ account_id }}">
   {% else %}
   <div>
     <label class="mb-1 block text-sm text-gray-600">攒钱账户</label>

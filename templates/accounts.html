@@ -18,14 +18,15 @@
 {% if accounts.is_empty() %}
 <p class="text-gray-500 text-sm">还没有账户，先创建一个吧。</p>
 {% else %}
-<div class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+<div class="bg-white rounded-lg border border-gray-200 overflow-x-auto">
 <table class="w-full text-sm">
   <thead class="bg-gray-50 text-gray-500">
     <tr>
       <th class="text-left px-4 py-2 font-medium">名称</th>
       <th class="text-left px-4 py-2 font-medium">账户信息</th>
       <th class="text-left px-4 py-2 font-medium">备注</th>
-      <th class="text-right px-4 py-2 font-medium">余额</th>
+      <th class="text-right px-4 py-2 font-medium whitespace-nowrap">可用金额</th>
+      <th class="text-right px-4 py-2 font-medium whitespace-nowrap">实际总金额</th>
       <th class="px-4 py-2"></th>
     </tr>
   </thead>
@@ -41,7 +42,11 @@
         {% if a.credit_summary.is_empty() %}—{% endif %}
       </td>
       <td class="px-4 py-2 text-gray-500">{{ a.note }}</td>
-      <td class="px-4 py-2 text-right font-mono">{{ a.balance }}</td>
+      <td class="px-4 py-2 text-right font-mono whitespace-nowrap">
+        <div>{{ a.available_balance }}</div>
+        {% if a.has_reserved %}<div class="text-xs text-amber-700 mt-0.5">冻结 {{ a.reserved_balance }}</div>{% endif %}
+      </td>
+      <td class="px-4 py-2 text-right font-mono whitespace-nowrap">{{ a.balance }}</td>
       <td class="px-4 py-2 text-right whitespace-nowrap">
         <a href="/accounts/{{ a.id }}" class="text-blue-600 hover:underline mr-3">详情</a>
         <a href="/accounts/{{ a.id }}/balance" class="text-blue-600 hover:underline mr-3">{% if a.is_investment %}校准基金价值{% else %}设置余额{% endif %}</a>
