@@ -251,7 +251,7 @@ fn valid_period(period: &str) -> bool {
     matches!(period, "day" | "week" | "month" | "quarter" | "year")
 }
 
-fn period_label(period: &str) -> &'static str {
+pub(crate) fn period_label(period: &str) -> &'static str {
     match period {
         "day" => "每日",
         "week" => "每周",
@@ -262,7 +262,7 @@ fn period_label(period: &str) -> &'static str {
     }
 }
 
-fn annual_estimate_cents(amount: i64, period: &str) -> HandlerResult<i64> {
+pub(crate) fn annual_estimate_cents(amount: i64, period: &str) -> HandlerResult<i64> {
     if amount < 0 {
         return Err(bad_request("订阅金额不能为负数"));
     }

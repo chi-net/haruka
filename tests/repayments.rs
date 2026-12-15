@@ -1720,9 +1720,20 @@ async fn billing_cutoff_modes_configure_and_split_billed_and_unbilled_accurately
     assert_eq!(legacy_service_opts["due_ordinary_cents"], "0");
     assert_eq!(legacy_service_opts["unbilled_ordinary_cents"], "8800");
 
-    let dashboard = app.get("/dashboard").await.text().await.unwrap();
-    assert!(dashboard.contains("账单日当天计入下期"));
-    assert!(dashboard.contains("账单日当天计入本期"));
+    let service_detail = app
+        .get(&format!("/accounts/{service}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    let card_detail = app
+        .get(&format!("/accounts/{card}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(service_detail.contains("账单日当天计入下期"));
+    assert!(card_detail.contains("账单日当天计入本期"));
 }
 
 #[tokio::test]

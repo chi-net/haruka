@@ -78,7 +78,7 @@
 <section class="mb-5">
   <div class="mb-2.5 flex flex-wrap items-baseline justify-between gap-2">
     <h2 class="font-medium">信贷额度概览</h2>
-    <p class="text-xs text-gray-500">仅供参考，以银行或平台账单为准。</p>
+    <p class="text-xs text-gray-500">仅供参考，以平台账单为准。</p>
   </div>
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
     {% for service in credit_accounts %}
@@ -88,36 +88,39 @@
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-1.5">
               <h3 class="text-sm font-semibold text-gray-900 break-words"><a href="/accounts/{{ service.id }}" class="hover:text-blue-600 hover:underline">{{ service.name }}</a></h3>
-              <span class="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600">{{ service.kind }}</span>
+              <span class="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-500">{{ service.kind }}</span>
+              {% if service.has_adjustments %}<span class="text-[11px] text-amber-600">含校准</span>{% endif %}
+              {% if service.has_future_entries %}<span class="text-[11px] text-amber-600">含未来流水</span>{% endif %}
             </div>
-            {% if !service.billing_cutoff_label.is_empty() %}<p class="mt-0.5 text-[11px] text-gray-400">{{ service.billing_cutoff_label }}</p>{% endif %}
           </div>
-          {% if service.danger %}
-          <span class="shrink-0 rounded-full border border-red-300 bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-700">额度紧张</span>
-          {% else if service.has_overpayment %}
-          <span class="shrink-0 rounded-full border border-green-200 bg-green-50 px-2 py-0.5 text-[11px] font-medium text-green-700">当前溢缴款 {{ service.overpayment }}</span>
-          {% endif %}
+          <div class="flex shrink-0 items-center gap-1.5">
+            {% if service.danger %}
+            <span class="rounded bg-red-50 px-1.5 py-0.5 text-[11px] font-medium text-red-700">额度紧张</span>
+            {% else if service.has_overpayment %}
+            <span class="rounded bg-green-50 px-1.5 py-0.5 text-[11px] font-medium text-green-700">当前溢缴款 {{ service.overpayment }}</span>
+            {% endif %}
+            <a href="/repayments/new?account_id={{ service.id }}" class="text-xs font-medium text-blue-600 hover:underline">去还款</a>
+          </div>
         </div>
 
         <div class="mt-2.5 grid grid-cols-2 gap-3 border-t border-gray-100 pt-2.5">
           <section data-credit-repayment class="min-w-0">
-            <div class="flex items-center gap-1.5">
-              <h4 class="text-[11px] text-gray-500">已出账应还</h4>
-              {% if service.due.is_empty() && service.latest_settled.is_some() %}
-              <span class="rounded bg-green-50 px-1.5 py-0.5 text-[10px] font-medium text-green-700">已还清</span>
-              {% endif %}
-            </div>
+            <h4 class="text-[11px] text-gray-500">已出账应还</h4>
             <p class="mt-0.5 font-mono text-base font-bold {% if service.due.is_empty() %}text-gray-900{% else %}text-red-600{% endif %} break-all">{{ service.due_total }}</p>
             {% if !service.due.is_empty() %}
-            <p class="mt-0.5 text-[11px] text-gray-500">普通消费 {{ service.due_ordinary_total }} · 分期 {{ service.due_installment_total }}</p>
-            {% if service.has_due_paid %}<p class="mt-0.5 text-[11px] text-gray-500">账单原应还 {{ service.due_billed_total }} · <span class="text-green-700">已还 {{ service.due_paid_total }}</span></p>{% endif %}
+              {% if service.due.len() == 1 %}
+                {% for due in service.due %}
+                <p data-credit-due class="mt-0.5 text-[11px] {% if due.overdue %}font-medium text-red-600{% else %}text-gray-500{% endif %}">{{ due.due_date }} 前还{% if due.overdue %}（逾期）{% endif %}</p>
+                {% endfor %}
+              {% endif %}
+              <p class="mt-0.5 text-[11px] text-gray-500">普通 {{ service.due_ordinary_total }} · 分期 {{ service.due_installment_total }}</p>
+              {% if service.has_due_paid %}<p class="mt-0.5 text-[11px] text-gray-500">账单原应还 {{ service.due_billed_total }} · <span class="text-green-700">已还 {{ service.due_paid_total }}</span></p>{% endif %}
             {% else %}
               {% match service.latest_settled %}
               {% when Some with (settled) %}
-              <p class="mt-0.5 text-[11px] text-green-700">本期账单已还清</p>
-              <p class="mt-0.5 text-[11px] text-gray-500">{{ settled.due_date }} · {{ settled.paid_total }} / {{ settled.billed_total }}</p>
+              <p class="mt-0.5 text-[11px] text-green-700" title="{{ settled.due_date }} · 原应还 {{ settled.billed_total }} / 已还 {{ settled.paid_total }}">本期已还清</p>
               {% when None %}
-              <p class="mt-0.5 text-[11px] text-gray-400">暂无待还账单</p>
+              <p class="mt-0.5 text-[11px] text-gray-400">暂无账单</p>
               {% endmatch %}
             {% endif %}
           </section>
@@ -126,59 +129,32 @@
             <h4 class="text-[11px] text-gray-500">未出账总额</h4>
             <p class="mt-0.5 font-mono text-base font-semibold text-gray-900 break-all">{{ service.unbilled_total }}</p>
             <p class="mt-0.5 text-[11px] text-gray-500">普通消费 {{ service.unbilled }} · 待出账分期 {{ service.unbilled_installment }}</p>
-            {% if service.has_unbilled_paid %}<p class="mt-0.5 text-[11px] text-green-700">未出账已还 {{ service.unbilled_paid }}</p>{% endif %}
-            {% if service.has_prepayment %}<p class="mt-0.5 text-[11px] text-green-700">预付款 {{ service.prepayment }}</p>{% endif %}
+            {% if service.has_unbilled_paid %}<p class="mt-0.5 text-[11px] text-green-700">已还 {{ service.unbilled_paid }}</p>{% endif %}
+            {% if service.has_prepayment %}<p class="mt-0.5 text-[11px] text-green-700">预付 {{ service.prepayment }}</p>{% endif %}
           </section>
         </div>
 
-        {% if !service.due.is_empty() %}
-        <div class="mt-2 space-y-1.5 border-t border-gray-100 pt-2">
+        {% if service.due.len() > 1 %}
+        <div class="mt-2 space-y-1 border-t border-gray-100 pt-2">
           {% for due in service.due %}
-          <div data-credit-due class="border-l-2 {% if due.overdue %}border-red-500{% else %}border-gray-300{% endif %} pl-2 text-[11px]">
-            <div class="flex flex-wrap items-baseline justify-between gap-1">
-              <span class="font-medium {% if due.overdue %}text-red-600{% else %}text-gray-700{% endif %}">{{ due.due_date }} 前还{% if due.overdue %} · 已逾期{% endif %}</span>
-              <span class="font-mono font-semibold text-red-600">{{ due.total }}</span>
-            </div>
-            <div class="mt-0.5 flex flex-wrap gap-x-2.5 text-gray-500">
-              <span>普通 {{ due.ordinary }}</span>
-              <span>分期 {{ due.installment }}</span>
-              {% if due.has_paid %}<span class="text-green-700">已还 {{ due.paid_total }} / {{ due.billed_total }}</span>{% endif %}
-            </div>
+          <div data-credit-due class="flex flex-wrap items-baseline justify-between gap-1 border-l-2 {% if due.overdue %}border-red-500{% else %}border-gray-300{% endif %} pl-2 text-[11px]">
+            <span class="{% if due.overdue %}font-medium text-red-600{% else %}text-gray-600{% endif %}">{{ due.due_date }} 前还{% if due.overdue %}（逾期）{% endif %}</span>
+            <span class="font-mono font-medium text-red-600">{{ due.total }}</span>
           </div>
           {% endfor %}
         </div>
         {% endif %}
-
-        <div class="mt-2.5 space-y-1 border-t border-gray-100 pt-2 text-xs">
-          <div class="flex flex-wrap items-baseline justify-between gap-1">
-            <span class="text-gray-500">已用 <span class="font-mono font-medium text-gray-900">{{ service.used }}</span> / <span class="font-mono">{{ service.limit }}</span></span>
-            <span class="text-gray-500">剩余 <span class="font-mono font-medium text-green-700">{{ service.available }}</span></span>
-          </div>
-          <div class="flex items-center gap-2">
-            <div class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-gray-200"><div class="h-full rounded-full {% if service.danger %}bg-red-500{% else %}bg-blue-500{% endif %}" style="width: {{ service.usage_percent }}%"></div></div>
-            <span class="font-mono text-[11px] text-gray-500">{{ service.usage_percent }}%</span>
-          </div>
-        </div>
-
-        <section data-credit-installments class="mt-2 text-[11px]">
-          {% match service.next_installment %}
-          {% when Some with (period) %}
-          <div class="flex flex-wrap items-baseline justify-between gap-1 text-gray-500">
-            <span>分期剩余本金 <span class="font-mono font-medium text-gray-900">{{ service.installment_principal }}</span></span>
-            <span class="{% if period.overdue %}font-medium text-red-600{% endif %}">下期 {{ period.due_date }} · <span class="font-mono">{{ period.total }}</span>{% if period.overdue %}（逾期）{% endif %}</span>
-          </div>
-          {% when None %}
-          {% endmatch %}
-        </section>
-
-        {% if service.has_adjustments %}<p class="mt-1.5 text-[11px] text-amber-600">做过余额校准，请以实际账单为准。</p>{% endif %}
-        {% if service.has_future_entries %}<p class="mt-1 text-[11px] text-amber-600">含未来日期记录，未计入本期估算。</p>{% endif %}
       </div>
 
-      <div class="mt-2.5 flex flex-wrap items-center gap-3 border-t border-gray-100 pt-2 text-xs">
-        <a href="/repayments/new?account_id={{ service.id }}" class="font-medium text-blue-600 hover:underline">去还款</a>
-        <a href="/accounts/{{ service.id }}" class="text-gray-500 hover:text-blue-600 hover:underline">账户详情</a>
-        {% if service.next_installment.is_some() %}<a href="/installments" class="text-gray-500 hover:text-blue-600 hover:underline">分期计划</a>{% endif %}
+      <div class="mt-2.5 space-y-1.5 border-t border-gray-100 pt-2 text-xs">
+        <div class="flex flex-wrap items-baseline justify-between gap-1">
+          <span class="text-gray-500">已用 <span class="font-mono font-medium text-gray-900">{{ service.used }}</span> / <span class="font-mono">{{ service.limit }}</span></span>
+          <span class="text-gray-500">剩余 <span class="font-mono font-medium text-green-700">{{ service.available }}</span></span>
+        </div>
+        <div class="flex items-center gap-2">
+          <div class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-gray-200"><div class="h-full rounded-full {% if service.danger %}bg-red-500{% else %}bg-blue-500{% endif %}" style="width: {{ service.usage_percent }}%"></div></div>
+          <span class="font-mono text-[11px] text-gray-500">{{ service.usage_percent }}%</span>
+        </div>
       </div>
     </article>
     {% endfor %}
@@ -186,17 +162,65 @@
 </section>
 {% endif %}
 
+{% if !installment_reminders.is_empty() %}
 <section class="mb-5">
-  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-    <div class="bg-white rounded-lg border border-gray-200 p-4">
-      <div class="flex items-center justify-between mb-3"><h3 class="text-sm font-medium">订阅到期（{{ subscription_reminder_count }}）</h3><a href="/subscriptions" class="text-xs text-blue-600 hover:underline">查看订阅</a></div>
-      {% if subscription_reminders.is_empty() %}<p class="text-sm text-gray-500">未来 7 日没有订阅到期。</p>{% else %}<div class="space-y-3">{% for r in subscription_reminders %}<a href="{{ r.url }}" class="flex items-start justify-between gap-3 text-sm"><span class="min-w-0"><span class="block truncate">{{ r.title }}</span><span class="block text-xs text-gray-500 mt-0.5">{{ r.detail }}</span></span><span class="shrink-0 text-right"><span class="block font-mono">{{ r.amount }}</span><span class="block text-xs mt-0.5 {% if r.overdue %}text-red-600{% else %}text-amber-700{% endif %}">{% if r.overdue %}已到期 · {% endif %}<time data-utc-time="{{ r.due_at }}">{{ r.due_at }}</time></span></span></a>{% endfor %}</div>{% endif %}
-    </div>
-    <div class="bg-white rounded-lg border border-gray-200 p-4">
-      <div class="flex items-center justify-between mb-3"><h3 class="text-sm font-medium">分期还款（{{ installment_reminder_count }}）</h3><a href="/installments" class="text-xs text-blue-600 hover:underline">查看分期</a></div>
-      {% if installment_reminders.is_empty() %}<p class="text-sm text-gray-500">未来 7 日没有分期还款。</p>{% else %}<div class="space-y-3">{% for r in installment_reminders %}<a href="{{ r.url }}" class="flex items-start justify-between gap-3 text-sm"><span class="min-w-0"><span class="block truncate">{{ r.title }}</span><span class="block text-xs text-gray-500 mt-0.5">{{ r.detail }}</span></span><span class="shrink-0 text-right"><span class="block font-mono">{{ r.amount }}</span><span class="block text-xs mt-0.5 {% if r.overdue %}text-red-600{% else %}text-amber-700{% endif %}">{% if r.overdue %}已逾期 · {% endif %}{{ r.due_at }}</span></span></a>{% endfor %}</div>{% endif %}
-    </div>
+  <div class="mb-2.5 flex flex-wrap items-baseline justify-between gap-2">
+    <h2 class="font-medium">待还分期（{{ installment_reminder_count }}）</h2>
+    <a href="/installments" class="text-xs text-blue-600 hover:underline">查看全部</a>
   </div>
+  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+    {% for r in installment_reminders %}
+    <a href="{{ r.url }}" class="min-w-0 rounded-lg border {% if r.needs_review || r.overdue %}border-red-400{% else %}border-gray-200{% endif %} bg-white p-3 hover:border-blue-300">
+      <div class="flex items-start justify-between gap-2">
+        <span class="min-w-0 truncate text-sm font-medium text-gray-900">{{ r.title }}</span>
+        {% if !r.amount.is_empty() %}
+        <span class="shrink-0 font-mono text-sm font-semibold text-gray-900">{{ r.amount }}</span>
+        {% endif %}
+      </div>
+      <div class="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span class="text-gray-500">{{ r.account_name }} · {{ r.period_progress }}</span>
+        <span class="{% if r.overdue || r.needs_review %}font-medium text-red-600{% else if r.due_soon %}font-medium text-amber-600{% else %}text-gray-400{% endif %}">{% if r.overdue && !r.needs_review %}已逾期 · {% endif %}{{ r.due_at }}</span>
+      </div>
+      {% if !r.remaining_principal.is_empty() %}
+      <p class="mt-1.5 border-t border-gray-100 pt-1.5 text-[11px] text-gray-500">分期剩余本金 <span class="font-mono font-medium text-gray-900">{{ r.remaining_principal }}</span></p>
+      {% endif %}
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<section class="mb-5">
+  <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+    <div class="flex flex-wrap items-center gap-2">
+      <h2 class="font-medium">订阅概览</h2>
+      <span class="text-xs text-gray-500">进行中 {{ subscription_active_count }} 项{% if subscription_active_count > 0 %} · 预计年花费 <span class="font-mono text-gray-900">{{ subscription_annual_total }}</span>{% endif %}</span>
+      {% if subscription_renew_count > 0 %}
+      <span class="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700">{{ subscription_renew_count }} 项待续费</span>
+      {% endif %}
+    </div>
+    <a href="/subscriptions" class="text-xs text-blue-600 hover:underline">管理订阅</a>
+  </div>
+  {% if subscription_items.is_empty() %}
+  <div class="rounded-lg border border-gray-200 bg-white px-4 py-3 text-sm text-gray-500">当前没有进行中的订阅。</div>
+  {% else %}
+  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+    {% for r in subscription_items %}
+    <a href="{{ r.url }}" class="min-w-0 rounded-lg border {% if r.overdue %}border-red-400{% else if r.due_soon %}border-amber-300{% else %}border-gray-200{% endif %} bg-white p-3 hover:border-blue-300">
+      <div class="flex items-start justify-between gap-2">
+        <span class="min-w-0 truncate text-sm font-medium text-gray-900">{{ r.title }}</span>
+        <span class="shrink-0 font-mono text-sm font-semibold text-gray-900">{{ r.amount }}</span>
+      </div>
+      <div class="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span class="min-w-0 truncate text-gray-500">{{ r.detail }}</span>
+        <span class="shrink-0 {% if r.overdue %}font-medium text-red-600{% else if r.due_soon %}font-medium text-amber-600{% else %}text-gray-400{% endif %}">
+          {% if r.overdue %}{% if r.auto_debit %}已到期 · {% else %}已到期需续费 · {% endif %}{% else if r.due_soon %}{% if r.auto_debit %}即将扣款 · {% else %}即将到期需续费 · {% endif %}{% endif %}<time data-utc-time="{{ r.due_at }}">{{ r.due_at }}</time>
+        </span>
+      </div>
+    </a>
+    {% endfor %}
+  </div>
+  {% endif %}
 </section>
 
 {% if !account_groups.is_empty() %}<section class="mb-5">

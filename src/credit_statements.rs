@@ -70,6 +70,10 @@ pub(crate) struct Statement {
     pub due: Vec<DueAmount>,
     /// 当前还款期内（close <= today <= due_date）最近一期已还清的账单
     pub latest_settled_due: Option<DueAmount>,
+    /// 未在分期表标记 paid、但已由普通还款/入账全额冲抵的已出账分期期次 ID
+    pub ordinary_settled_installment_items: HashSet<i64>,
+    /// 未在分期表标记 paid、但已由普通还款/入账部分冲抵后的剩余应还金额（item_id -> remaining_cents）
+    pub ordinary_installment_remaining: HashMap<i64, i64>,
     pub has_adjustments: bool,
     pub has_future_entries: bool,
 }
@@ -861,6 +865,15 @@ pub(crate) fn calculate(
             let remaining_principal = sub(item_principal, ordinary_paid.min(item_principal))?;
             statement.installment_principal =
                 add(statement.installment_principal, remaining_principal)?;
+            if ordinary_paid > 0 {
+                if effective_remaining == 0 {
+                    statement.ordinary_settled_installment_items.insert(item.id);
+                } else {
+                    statement
+                        .ordinary_installment_remaining
+                        .insert(item.id, effective_remaining);
+                }
+            }
         }
         if total == 0 {
             continue;
@@ -1721,5 +1734,7 @@ mod tests {
             Some(due("2027-01-20", 0, 22854))
         );
         assert_eq!(stmt.unbilled + stmt.installment_principal, 116663);
+        assert!(stmt.ordinary_settled_installment_items.contains(&1));
+        assert!(stmt.ordinary_installment_remaining.is_empty());
     }
 }

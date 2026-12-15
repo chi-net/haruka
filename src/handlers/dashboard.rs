@@ -6,7 +6,7 @@ use axum::{
 };
 use chrono::{Duration, NaiveDate};
 use sea_orm::{EntityTrait, QueryOrder};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     credit_dates::BillingCutoff,
@@ -290,13 +290,28 @@ pub(crate) struct CreditAccountSummary {
     pub danger: bool,
 }
 
-struct ReminderRow {
+struct InstallmentOverviewRow {
+    title: String,
+    account_name: String,
+    period_progress: String,
+    remaining_principal: String,
+    due_at: String,
+    amount: String,
+    url: String,
+    overdue: bool,
+    due_soon: bool,
+    needs_review: bool,
+}
+
+struct SubscriptionOverviewRow {
     title: String,
     detail: String,
     due_at: String,
     amount: String,
     url: String,
     overdue: bool,
+    due_soon: bool,
+    auto_debit: bool,
 }
 
 struct AutoDebitWarning {
@@ -326,9 +341,11 @@ struct DashboardTemplate {
     total_expense: String,
     receivable: String,
     payable: String,
-    subscription_reminders: Vec<ReminderRow>,
-    installment_reminders: Vec<ReminderRow>,
-    subscription_reminder_count: usize,
+    subscription_items: Vec<SubscriptionOverviewRow>,
+    subscription_active_count: usize,
+    subscription_renew_count: usize,
+    subscription_annual_total: String,
+    installment_reminders: Vec<InstallmentOverviewRow>,
     installment_reminder_count: usize,
     budget_statuses: Vec<super::budgets::BudgetStatus>,
     valuation_reminders: Vec<FundValuationReminder>,
@@ -560,31 +577,57 @@ pub async fn show(
     };
     let account_balances = snapshot_balances(&accounts, &ledger, &dek)?;
     let mut statements = HashMap::new();
+    let mut settled_installment_items = HashSet::new();
+    let mut remaining_installment_items: HashMap<i64, i64> = HashMap::new();
     for account in accounts.iter().filter(|account| {
         account.parent_id.is_none()
             && matches!(account.kind.as_str(), "credit_card" | "credit_service")
-            && account_balances.get(&account.id) != Some(&0)
     }) {
         let detail = details.get(&account.id);
+        let balance = account_balances.get(&account.id).copied().unwrap_or(0);
         let limit = detail
             .map(|detail| crypto::decrypt_cents(&dek, &detail.credit_limit))
             .unwrap_or_default();
-        let statement = if account.kind == "credit_card" && limit == 0 {
-            None
-        } else {
-            Some(
-                credit_statements::calculate(account, detail, &ledger, &dek, time_zone, today)
-                    .map_err(err500)?,
-            )
-        };
-        statements.insert(account.id, (limit, statement));
+        let has_unpaid_plan = reminder_plans
+            .values()
+            .any(|plan| plan.account_id == account.id);
+        let need_card = balance != 0 && !(account.kind == "credit_card" && limit == 0);
+        if !need_card && !has_unpaid_plan {
+            continue;
+        }
+        let statement =
+            credit_statements::calculate(account, detail, &ledger, &dek, time_zone, today)
+                .map_err(err500)?;
+        settled_installment_items.extend(statement.ordinary_settled_installment_items.iter().copied());
+        remaining_installment_items.extend(
+            statement
+                .ordinary_installment_remaining
+                .iter()
+                .map(|(&id, &rem)| (id, rem)),
+        );
+        if balance != 0 {
+            let stored = if account.kind == "credit_card" && limit == 0 {
+                None
+            } else {
+                Some(statement)
+            };
+            statements.insert(account.id, (limit, stored));
+        }
     }
     drop(balance_guard);
     let default_currency = currency::default_currency(&state).await.map_err(err500)?;
-    let currencies = accounts
+    let subscriptions = subscription::Entity::find()
+        .order_by_asc(subscription::Column::ExpiresAt)
+        .all(&state.db)
+        .await
+        .map_err(err500)?;
+    let mut currencies = accounts
         .iter()
         .map(|account| account.currency.clone())
         .collect::<Vec<_>>();
+    for item in subscriptions.iter().filter(|item| !item.paused) {
+        currencies.push(item.currency.clone());
+    }
     let rates = currency::RateTable::load(&state, currencies, &default_currency, today)
         .await
         .map_err(err500)?;
@@ -759,38 +802,50 @@ pub async fn show(
         .collect::<Vec<_>>();
     let now = chrono::Utc::now().naive_utc();
     let reminder_deadline = now + Duration::days(7);
-    let subscriptions = subscription::Entity::find()
-        .order_by_asc(subscription::Column::ExpiresAt)
-        .all(&state.db)
-        .await
-        .map_err(err500)?;
-    let mut all_subscription_reminders = Vec::new();
+    let mut all_subscriptions = Vec::new();
+    let mut subscription_active_count = 0usize;
+    let mut subscription_renew_count = 0usize;
+    let mut subscription_annual_total_cents = 0i64;
     let mut auto_debit_warnings = Vec::new();
     for item in &subscriptions {
         if item.paused {
             continue;
         }
+        subscription_active_count += 1;
         let name = crypto::decrypt_string(&dek, &item.name);
         let amount = crypto::decrypt_cents(&dek, &item.amount);
-        if item.expires_at <= reminder_deadline {
-            let auto_detail = item
-                .auto_debit_account_id
-                .and_then(|id| account_names.get(&id))
-                .map(|name| format!(" · 自动扣款：{name}"))
-                .unwrap_or_default();
-            all_subscription_reminders.push(ReminderRow {
-                title: name.clone(),
-                detail: format!(
-                    "{} · {}{auto_detail}",
-                    crypto::decrypt_string(&dek, &item.category),
-                    item.currency
-                ),
-                due_at: item.expires_at.format(TIME_FMT).to_string(),
-                amount: currency::format(amount, &item.currency),
-                url: "/subscriptions".into(),
-                overdue: item.expires_at < now,
-            });
+        if let Ok(annual_native) = super::subscriptions::annual_estimate_cents(amount, &item.period)
+        {
+            if let Ok(annual_default) = rates.convert(annual_native, &item.currency) {
+                subscription_annual_total_cents =
+                    subscription_annual_total_cents.saturating_add(annual_default);
+            }
         }
+        let overdue = item.expires_at < now;
+        let due_soon = !overdue && item.expires_at <= reminder_deadline;
+        if overdue || due_soon {
+            subscription_renew_count += 1;
+        }
+        let auto_debit = item.auto_debit_account_id.is_some();
+        let auto_detail = item
+            .auto_debit_account_id
+            .and_then(|id| account_names.get(&id))
+            .map(|name| format!(" · 自动扣款（{name}）"))
+            .unwrap_or_default();
+        all_subscriptions.push(SubscriptionOverviewRow {
+            title: name.clone(),
+            detail: format!(
+                "{} · {}{auto_detail}",
+                crypto::decrypt_string(&dek, &item.category),
+                super::subscriptions::period_label(&item.period),
+            ),
+            due_at: item.expires_at.format(TIME_FMT).to_string(),
+            amount: currency::format(amount, &item.currency),
+            url: format!("/subscriptions/{}/edit", item.id),
+            overdue,
+            due_soon,
+            auto_debit,
+        });
         let Some(account_id) = item.auto_debit_account_id else {
             continue;
         };
@@ -844,40 +899,32 @@ pub async fn show(
             });
         }
     }
-    let subscription_reminder_count = all_subscription_reminders.len();
-    let subscription_reminders = all_subscription_reminders.into_iter().take(10).collect();
+    let subscription_items = all_subscriptions.into_iter().take(6).collect();
+    let subscription_annual_total =
+        currency::format(subscription_annual_total_cents, &default_currency);
 
     let mut all_installment_reminders = Vec::new();
     let refund_context =
         crate::installment_state::RefundContext::new(&dek, &bills).map_err(err500)?;
+    let mut items_by_plan: HashMap<i64, Vec<&installment_item::Model>> = HashMap::new();
+    for item in &installment_items {
+        items_by_plan.entry(item.plan_id).or_default().push(item);
+    }
+    let mut review_rows: Vec<(i64, InstallmentOverviewRow)> = Vec::new();
+    let mut active_rows: Vec<(NaiveDate, i64, InstallmentOverviewRow)> = Vec::new();
     for plan in reminder_plans.values() {
         let refund = refund_context.state(&dek, plan).map_err(err500)?;
-        if refund.needs_review {
-            all_installment_reminders.push(ReminderRow {
-                title: "退款后分期待核对".into(),
-                detail: "已暂停还款，请按银行剩余计划逐期确认".into(),
-                due_at: "需要优先处理".into(),
-                amount: String::new(),
-                url: format!("/installments/{}", plan.id),
-                overdue: true,
-            });
-        }
-    }
-    for item in installment_items
-        .iter()
-        .filter(|item| item.paid_at.is_none() && item.due_date <= today + Duration::days(7))
-    {
-        let Some(plan) = reminder_plans.get(&item.plan_id) else {
-            continue;
-        };
-        let refund = refund_context.state(&dek, plan).map_err(err500)?;
-        if refund.full_refund || refund.needs_review {
+        if refund.full_refund {
             continue;
         }
-        let plan_bill = plan.bill_id.and_then(|id| reminder_bills.get(&id));
         let Some(plan_currency) = account_currencies.get(&plan.account_id) else {
             continue;
         };
+        let account_label = account_names
+            .get(&plan.account_id)
+            .cloned()
+            .unwrap_or_default();
+        let plan_bill = plan.bill_id.and_then(|id| reminder_bills.get(&id));
         let title = match plan_bill {
             None => "最低还款余款分期".into(),
             Some(bill) if bill.is_private => "隐私账单".into(),
@@ -891,24 +938,84 @@ pub async fn show(
                 }
             }
         };
-        all_installment_reminders.push(ReminderRow {
-            title,
-            detail: format!(
-                "第 {} 期 · {}",
-                item.sequence,
-                account_names
-                    .get(&plan.account_id)
-                    .cloned()
-                    .unwrap_or_default()
-            ),
-            due_at: item.due_date.format("%Y-%m-%d").to_string(),
-            amount: currency::format(crypto::decrypt_cents(&dek, &item.total), plan_currency),
-            url: format!("/installments/{}", plan.id),
-            overdue: item.due_date < today,
-        });
+        if refund.needs_review {
+            review_rows.push((
+                plan.id,
+                InstallmentOverviewRow {
+                    title,
+                    account_name: account_label,
+                    period_progress: "退款后待核对".into(),
+                    remaining_principal: String::new(),
+                    due_at: "需核对".into(),
+                    amount: String::new(),
+                    url: format!("/installments/{}", plan.id),
+                    overdue: true,
+                    due_soon: false,
+                    needs_review: true,
+                },
+            ));
+            continue;
+        }
+        let plan_items = items_by_plan
+            .get(&plan.id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let total_terms = plan_items.len();
+        let mut next_item: Option<(&installment_item::Model, i64)> = None;
+        let mut remaining_principal = 0i64;
+        for item in plan_items {
+            if item.paid_at.is_some() || settled_installment_items.contains(&item.id) {
+                continue;
+            }
+            let item_total = crypto::decrypt_cents(&dek, &item.total);
+            let item_principal = crypto::decrypt_cents(&dek, &item.principal);
+            let effective_total = remaining_installment_items
+                .get(&item.id)
+                .copied()
+                .unwrap_or(item_total);
+            if effective_total <= 0 {
+                continue;
+            }
+            let ordinary_paid = item_total.saturating_sub(effective_total);
+            let rem_principal = item_principal.saturating_sub(ordinary_paid.min(item_principal));
+            remaining_principal = remaining_principal
+                .checked_add(rem_principal)
+                .ok_or_else(|| err500("分期金额超出范围"))?;
+            match next_item {
+                Some((current, _))
+                    if (current.due_date, current.sequence, current.id)
+                        <= (item.due_date, item.sequence, item.id) => {}
+                _ => next_item = Some((item, effective_total)),
+            }
+        }
+        let Some((next, next_amount)) = next_item else {
+            continue;
+        };
+        let overdue = next.due_date < today;
+        let due_soon = !overdue && next.due_date <= today + Duration::days(7);
+        active_rows.push((
+            next.due_date,
+            plan.id,
+            InstallmentOverviewRow {
+                title,
+                account_name: account_label,
+                period_progress: format!("第 {}/{total_terms} 期", next.sequence),
+                remaining_principal: currency::format(remaining_principal, plan_currency),
+                due_at: next.due_date.format("%Y-%m-%d").to_string(),
+                amount: currency::format(next_amount, plan_currency),
+                url: format!("/installments/{}", plan.id),
+                overdue,
+                due_soon,
+                needs_review: false,
+            },
+        ));
     }
+    review_rows.sort_unstable_by_key(|(id, _)| *id);
+    active_rows.sort_unstable_by_key(|(due, id, _)| (*due, *id));
+    all_installment_reminders.extend(review_rows.into_iter().map(|(_, row)| row));
+    all_installment_reminders.extend(active_rows.into_iter().map(|(_, _, row)| row));
     let installment_reminder_count = all_installment_reminders.len();
-    let installment_reminders = all_installment_reminders.into_iter().take(10).collect();
+    let installment_reminders = all_installment_reminders.into_iter().take(12).collect();
     let mut receivable = 0i64;
     let mut payable = 0i64;
     for (remaining_receivable, remaining_payable) in super::debts::outstanding_balances(
@@ -998,9 +1105,11 @@ pub async fn show(
         total_expense: currency::format(total_expense, &default_currency),
         receivable: currency::format(receivable, &default_currency),
         payable: currency::format(payable, &default_currency),
-        subscription_reminders,
+        subscription_items,
+        subscription_active_count,
+        subscription_renew_count,
+        subscription_annual_total,
         installment_reminders,
-        subscription_reminder_count,
         installment_reminder_count,
         valuation_reminders,
         valuation_reminder_count,
