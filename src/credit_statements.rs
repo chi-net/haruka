@@ -548,6 +548,86 @@ pub(crate) fn calculate(
         }
     }
 
+    let mut active_plans = HashSet::new();
+    for plan in ledger.plans.values().filter(|plan| {
+        plan.account_id == account.id
+            && plan.deleted_at.is_none()
+            && match plan.bill_id {
+                Some(id) => eligible_installment_bills.contains(&id),
+                None => eligible_statement_plans.contains(&plan.id),
+            }
+    }) {
+        let refund = refund_context.state(dek, plan)?;
+        if refund.full_refund {
+            continue;
+        }
+        if refund.needs_review {
+            let principal = if plan.principal.is_empty() {
+                plan.bill_id
+                    .and_then(|id| original_principals.get(&id).copied())
+                    .ok_or("分期原始本金不存在")?
+            } else {
+                crypto::decrypt_string(dek, &plan.principal)
+                    .parse::<i64>()
+                    .map_err(|_| "分期本金无效")?
+            };
+            let unpaid = sub(
+                sub(
+                    principal,
+                    paid_principal.get(&plan.id).copied().unwrap_or(0),
+                )?,
+                refund.refunded,
+            )?
+            .max(0);
+            statement.installment_principal = add(statement.installment_principal, unpaid)?;
+            continue;
+        }
+        active_plans.insert(plan.id);
+    }
+
+    struct UnpaidDueInstallment {
+        item_id: i64,
+        origin: NaiveDateTime,
+        due_date: NaiveDate,
+        plan_id: i64,
+        sequence: i32,
+        remaining: i64,
+        paid: i64,
+    }
+    let mut unpaid_due_installments = Vec::new();
+    for item in ledger.items.iter() {
+        let Some(plan) = ledger.plans.get(&item.plan_id) else {
+            continue;
+        };
+        if !active_plans.contains(&plan.id) || item_is_paid(item) {
+            continue;
+        }
+        let total = crypto::decrypt_cents(dek, &item.total);
+        if total <= 0 {
+            continue;
+        }
+        let close = installment_billing_close(item.due_date, detail)?;
+        if close <= today {
+            let origin = plan
+                .bill_id
+                .and_then(|id| installment_bill_times.get(&id).copied())
+                .or(plan.converted_at)
+                .unwrap_or(NaiveDateTime::MIN);
+            unpaid_due_installments.push(UnpaidDueInstallment {
+                item_id: item.id,
+                origin,
+                due_date: item.due_date,
+                plan_id: plan.id,
+                sequence: item.sequence,
+                remaining: total,
+                paid: 0,
+            });
+        }
+    }
+    unpaid_due_installments.sort_unstable_by_key(|item| {
+        (item.due_date, item.plan_id, item.sequence, item.item_id)
+    });
+
     // 同一 UTC 时间使用固定来源顺序和主键，数据库返回顺序不影响 FIFO。
     let billing_cutoff = BillingCutoff::resolve(&account.kind, detail)?;
     events.sort_unstable_by_key(|event| (event.happened_at, event.source, event.id));
@@ -594,24 +674,98 @@ pub(crate) fn calculate(
                 _ => {}
             }
             let is_reclassification = event.kind == EventKind::Reclassification;
-            let mut index = fifo_cursor;
-            while credit > 0 && index < entries.len() {
-                if entries[index].remaining == 0 {
-                    index += 1;
-                    continue;
-                }
-                let applied = credit.min(entries[index].remaining);
-                entries[index].remaining = sub(entries[index].remaining, applied)?;
-                if !entries[index].is_internal_offset {
-                    if is_reclassification {
-                        entries[index].billed = sub(entries[index].billed, applied)?;
-                    } else {
-                        entries[index].paid = add(entries[index].paid, applied)?;
+            let can_offset_installment =
+                !is_reclassification && event.kind != EventKind::InternalOffset;
+            if !can_offset_installment {
+                let mut index = fifo_cursor;
+                while credit > 0 && index < entries.len() {
+                    if entries[index].remaining == 0 {
+                        index += 1;
+                        continue;
+                    }
+                    let applied = credit.min(entries[index].remaining);
+                    entries[index].remaining = sub(entries[index].remaining, applied)?;
+                    if !entries[index].is_internal_offset {
+                        if is_reclassification {
+                            entries[index].billed = sub(entries[index].billed, applied)?;
+                        } else {
+                            entries[index].paid = add(entries[index].paid, applied)?;
+                        }
+                    }
+                    credit = sub(credit, applied)?;
+                    if entries[index].remaining == 0 {
+                        index += 1;
                     }
                 }
-                credit = sub(credit, applied)?;
-                if entries[index].remaining == 0 {
-                    index += 1;
+            } else {
+                // 先按账期冲抵已出账普通消费与已出账未还分期，避免普通还款（含分笔还款或校准入账）
+                // 跳过已出账分期直接冲减下期未出账普通消费。
+                let mut index = fifo_cursor;
+                while credit > 0 && index < entries.len() {
+                    if entries[index].remaining == 0 {
+                        index += 1;
+                        continue;
+                    }
+                    if entries[index].close > today {
+                        index += 1;
+                        continue;
+                    }
+                    let entry_due = entries[index].due_date;
+                    for inst in unpaid_due_installments.iter_mut() {
+                        if credit == 0 {
+                            break;
+                        }
+                        if inst.due_date >= entry_due {
+                            break;
+                        }
+                        if inst.remaining == 0 || event.happened_at < inst.origin {
+                            continue;
+                        }
+                        let applied = credit.min(inst.remaining);
+                        inst.remaining = sub(inst.remaining, applied)?;
+                        inst.paid = add(inst.paid, applied)?;
+                        credit = sub(credit, applied)?;
+                    }
+                    if credit == 0 {
+                        break;
+                    }
+                    let applied = credit.min(entries[index].remaining);
+                    entries[index].remaining = sub(entries[index].remaining, applied)?;
+                    if !entries[index].is_internal_offset {
+                        entries[index].paid = add(entries[index].paid, applied)?;
+                    }
+                    credit = sub(credit, applied)?;
+                    if entries[index].remaining == 0 {
+                        index += 1;
+                    }
+                }
+                for inst in unpaid_due_installments.iter_mut() {
+                    if credit == 0 {
+                        break;
+                    }
+                    if inst.remaining == 0 || event.happened_at < inst.origin {
+                        continue;
+                    }
+                    let applied = credit.min(inst.remaining);
+                    inst.remaining = sub(inst.remaining, applied)?;
+                    inst.paid = add(inst.paid, applied)?;
+                    credit = sub(credit, applied)?;
+                }
+                let mut index = fifo_cursor;
+                while credit > 0 && index < entries.len() {
+                    if entries[index].remaining == 0 {
+                        index += 1;
+                        continue;
+                    }
+                    let applied = credit.min(entries[index].remaining);
+                    entries[index].remaining = sub(entries[index].remaining, applied)?;
+                    if !entries[index].is_internal_offset {
+                        entries[index].paid = add(entries[index].paid, applied)?;
+                    }
+                    credit = sub(credit, applied)?;
+                    if entries[index].remaining == 0 {
+                        index += 1;
+                    }
                 }
             }
             while fifo_cursor < entries.len() && entries[fifo_cursor].remaining == 0 {
@@ -681,42 +835,10 @@ pub(crate) fn calculate(
     let _ = outstanding_total;
     statement.prepayment = prepayment;
 
-    let mut active_plans = HashSet::new();
-    for plan in ledger.plans.values().filter(|plan| {
-        plan.account_id == account.id
-            && plan.deleted_at.is_none()
-            && match plan.bill_id {
-                Some(id) => eligible_installment_bills.contains(&id),
-                None => eligible_statement_plans.contains(&plan.id),
-            }
-    }) {
-        let refund = refund_context.state(dek, plan)?;
-        if refund.full_refund {
-            continue;
-        }
-        if refund.needs_review {
-            let principal = if plan.principal.is_empty() {
-                plan.bill_id
-                    .and_then(|id| original_principals.get(&id).copied())
-                    .ok_or("分期原始本金不存在")?
-            } else {
-                crypto::decrypt_string(dek, &plan.principal)
-                    .parse::<i64>()
-                    .map_err(|_| "分期本金无效")?
-            };
-            let unpaid = sub(
-                sub(
-                    principal,
-                    paid_principal.get(&plan.id).copied().unwrap_or(0),
-                )?,
-                refund.refunded,
-            )?
-            .max(0);
-            statement.installment_principal = add(statement.installment_principal, unpaid)?;
-            continue;
-        }
-        active_plans.insert(plan.id);
-    }
+    let unpaid_due_offsets: HashMap<i64, (i64, i64)> = unpaid_due_installments
+        .into_iter()
+        .map(|item| (item.item_id, (item.paid, item.remaining)))
+        .collect();
     let next_close = next_billing_close(today, detail)?;
     for item in ledger.items.iter() {
         let Some(plan) = ledger.plans.get(&item.plan_id) else {
@@ -726,25 +848,33 @@ pub(crate) fn calculate(
             continue;
         }
         let is_paid = item_is_paid(item);
-        if !is_paid {
-            statement.installment_principal = add(
-                statement.installment_principal,
-                crypto::decrypt_cents(dek, &item.principal),
-            )?;
-        }
+        let item_principal = crypto::decrypt_cents(dek, &item.principal);
         let total = crypto::decrypt_cents(dek, &item.total);
+        let (ordinary_paid, effective_remaining) = if is_paid {
+            (0, 0)
+        } else if let Some(&(paid, remaining)) = unpaid_due_offsets.get(&item.id) {
+            (paid, remaining)
+        } else {
+            (0, total)
+        };
+        if !is_paid {
+            let remaining_principal = sub(item_principal, ordinary_paid.min(item_principal))?;
+            statement.installment_principal =
+                add(statement.installment_principal, remaining_principal)?;
+        }
         if total == 0 {
             continue;
         }
         let close = installment_billing_close(item.due_date, detail)?;
         if close <= today {
+            let paid_amount = if is_paid { total } else { ordinary_paid };
             merge_period_installment(
                 &mut periods,
                 close,
                 item.due_date,
                 total,
-                if is_paid { total } else { 0 },
-                if is_paid { 0 } else { total },
+                paid_amount,
+                effective_remaining,
             )?;
         } else if close == next_close {
             statement.unbilled_installment_billed =
@@ -756,12 +886,12 @@ pub(crate) fn calculate(
                 statement.unbilled_installment = add(statement.unbilled_installment, total)?;
             }
         }
-        if !is_paid {
+        if !is_paid && effective_remaining > 0 {
             match statement.next_installment.as_mut() {
                 Some(next) if next.due_date == item.due_date => {
                     next.billed_installment = add(next.billed_installment, total)?;
                     next.billed_total = next.billed_installment;
-                    next.installment = add(next.installment, total)?;
+                    next.installment = add(next.installment, effective_remaining)?;
                     next.total = next.installment;
                 }
                 Some(next) if next.due_date < item.due_date => {}
@@ -772,11 +902,11 @@ pub(crate) fn calculate(
                         billed_installment: total,
                         billed_total: total,
                         paid_ordinary: 0,
-                        paid_installment: 0,
-                        paid_total: 0,
+                        paid_installment: ordinary_paid,
+                        paid_total: ordinary_paid,
                         ordinary: 0,
-                        installment: total,
-                        total,
+                        installment: effective_remaining,
+                        total: effective_remaining,
                     });
                 }
             }
@@ -1555,5 +1685,41 @@ mod tests {
         let ccb_stmt = ccb.calculate_in("2026-11-15", shanghai).unwrap();
         assert_eq!(ccb_stmt.due, vec![due("2026-12-05", 20000, 0)]);
         assert_eq!(ccb_stmt.unbilled, 35000);
+    }
+
+    #[test]
+    fn ordinary_repayments_settle_billed_unpaid_installments_before_unbilled_debt() {
+        // 复现花呗场景：10 日出账、20 日还，12 月账单包含普通消费 961.45 与未标已还分期 228.54，
+        // 用户通过普通还款/分笔还款共还 1190.00，另产生 1 月未出账普通消费 709.57 与 1/2 月分期。
+        let mut huabei = Fixture::new(10, 20);
+        huabei.account.kind = "credit_service".into();
+        huabei.bill(1, "2026-11-15 08:00:00", "expense", 96145);
+        huabei.bill(2, "2026-11-12 08:00:00", "expense", 68561);
+        huabei.plan(1, 2, "2026-12-20");
+        huabei.item(1, 1, "2026-12-20", 22854, 0, 0);
+        huabei.item(2, 1, "2027-01-20", 22854, 0, 0);
+        huabei.item(3, 1, "2027-02-20", 22853, 0, 0);
+        huabei.bill(3, "2026-12-12 08:00:00", "expense", 70957);
+        // 分笔普通还款 1000.00 + 190.00 = 1190.00（均未绑定分期 principal_transfer_id）。
+        huabei.transfer(1, "2026-12-11 08:00:00", true, 100000, 100000);
+        huabei.transfer(2, "2026-12-13 08:00:00", true, 19000, 19000);
+
+        let stmt = huabei.calculate("2026-12-15").unwrap();
+        assert!(stmt.due.is_empty());
+        assert_eq!(
+            stmt.latest_settled_due,
+            Some(due_with_paid("2026-12-20", 96145, 96145, 22854, 22854))
+        );
+        // 仅多还的 0.01 抵扣 1 月未出账普通消费，不再把 228.55 错算成未出账已还。
+        assert_eq!(stmt.unbilled_gross, 70957);
+        assert_eq!(stmt.unbilled_paid, 1);
+        assert_eq!(stmt.unbilled, 70956);
+        assert_eq!(stmt.unbilled_installment, 22854);
+        assert_eq!(stmt.installment_principal, 45707);
+        assert_eq!(
+            stmt.next_installment,
+            Some(due("2027-01-20", 0, 22854))
+        );
+        assert_eq!(stmt.unbilled + stmt.installment_principal, 116663);
     }
 }

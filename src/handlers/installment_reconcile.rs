@@ -171,7 +171,8 @@ async fn candidates(
             continue;
         }
         // Only offer migration where the old schedule is visibly inconsistent with the balance.
-        if !(due_installment_total > 0 && before_due > debt || (balance > 0 && before_unbilled > 0))
+        if !(due_installment_total > 0 && (before_due > debt || due_installment_total > debt)
+            || (balance > 0 && before_unbilled > 0))
         {
             continue;
         }
