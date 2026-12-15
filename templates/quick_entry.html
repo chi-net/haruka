@@ -14,36 +14,70 @@
       <fieldset data-quick-fields="bill" class="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
         <select id="quick-bill-kind" name="kind" class="hidden" aria-label="收支类型"><option value="expense">支出</option><option value="income">收入</option></select>
         <div><label for="quick-bill-account" class="mb-1 block text-xs text-gray-500">账户</label><select id="quick-bill-account" name="account_id" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select><p data-account-balance-for="quick-bill-account" class="mt-1 text-xs text-gray-400" aria-live="polite">正在读取余额…</p></div>
-        <div><label for="quick-bill-category" class="mb-1 block text-xs text-gray-500">分类</label><select id="quick-bill-category" name="category" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for c in categories %}<option value="{{ c.name }}" data-kind="{{ c.kind }}">{{ c.name }}</option>{% endfor %}</select><p class="mt-1 text-xs text-gray-400">只显示当前收支类型的分类。</p></div>
+        <div><label for="quick-bill-category" class="mb-1 block text-xs text-gray-500">分类</label><select id="quick-bill-category" name="category" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for c in categories %}<option value="{{ c.name }}" data-kind="{{ c.kind }}">{{ c.name }}</option>{% endfor %}</select></div>
       </fieldset>
       <fieldset data-quick-fields="transfer" disabled class="hidden grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-        <div class="min-w-0"><label for="quick-transfer-from" class="mb-1 block text-xs text-gray-500">转出账户</label><select id="quick-transfer-from" name="from_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in accounts %}{% if a.kind != "credit_service" %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}" data-transfer-fee-rate="{{ a.transfer_fee_rate }}"{% if a.kind == "credit_card" %} disabled hidden{% endif %}>{{ a.name }}</option>{% endif %}{% endfor %}</select><div class="mt-1 flex min-w-0 flex-wrap items-center gap-x-3"><p data-account-balance-for="quick-transfer-from" class="min-w-0 break-words text-xs text-gray-400" aria-live="polite">正在读取余额…</p><button id="quick-transfer-all-balance" type="button" disabled aria-describedby="quick-transfer-all-balance-status" class="min-h-11 shrink-0 rounded-lg px-3 py-2 text-sm text-blue-700 disabled:cursor-not-allowed disabled:opacity-50">全部余额</button></div><p id="quick-transfer-all-balance-status" class="break-words text-xs text-gray-500" aria-live="polite">正在读取余额，暂不可用。</p><p class="mt-1 break-words text-xs text-gray-500">全部余额仅含本金，手续费在本金之外另计。</p></div>
-        <div class="min-w-0"><label for="quick-transfer-to" class="mb-1 block text-xs text-gray-500">转入账户</label><select id="quick-transfer-to" name="to_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in ordinary_accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select><p data-account-balance-for="quick-transfer-to" class="mt-1 break-words text-xs text-gray-400" aria-live="polite">正在读取余额…</p><p class="mt-1 break-words text-xs text-gray-500">仅非信用资金账户可接收；正余额信用卡可作转出方，信贷服务不可参与。</p></div>
+        <div class="min-w-0"><label for="quick-transfer-from" class="mb-1 block text-xs text-gray-500">转出账户</label><select id="quick-transfer-from" name="from_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in accounts %}{% if a.kind != "credit_service" %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}" data-transfer-fee-rate="{{ a.transfer_fee_rate }}"{% if a.kind == "credit_card" %} disabled hidden{% endif %}>{{ a.name }}</option>{% endif %}{% endfor %}</select><div class="mt-1 flex min-w-0 flex-wrap items-center gap-x-3"><p data-account-balance-for="quick-transfer-from" class="min-w-0 break-words text-xs text-gray-400" aria-live="polite">正在读取余额…</p><button id="quick-transfer-all-balance" type="button" disabled aria-describedby="quick-transfer-all-balance-status" class="min-h-11 shrink-0 rounded-lg px-3 py-2 text-sm text-blue-700 disabled:cursor-not-allowed disabled:opacity-50">全部余额</button></div><p id="quick-transfer-all-balance-status" class="break-words text-xs text-gray-500" aria-live="polite">读取余额中…</p></div>
+        <div class="min-w-0"><label for="quick-transfer-to" class="mb-1 block text-xs text-gray-500">转入账户</label><select id="quick-transfer-to" name="to_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in ordinary_accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select><p data-account-balance-for="quick-transfer-to" class="mt-1 break-words text-xs text-gray-400" aria-live="polite">正在读取余额…</p><p class="mt-1 break-words text-xs text-gray-500">不能转入信用账户；有溢缴款的信用卡可转出。</p></div>
       </fieldset>
       <fieldset data-quick-fields="repayment" disabled class="hidden grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-        <div><label for="quick-repayment-to" class="mb-1 block text-xs text-gray-500">还款信用账户</label><select id="quick-repayment-to" name="to_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in repayment_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select><p data-account-balance-for="quick-repayment-to" class="mt-1 text-xs text-gray-400" aria-live="polite">正在读取余额…</p></div>
-        <div><label for="quick-repayment-from" class="mb-1 block text-xs text-gray-500">扣款资金账户（同币种、非信用账户）</label><select id="quick-repayment-from" name="from_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in ordinary_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select><p data-account-balance-for="quick-repayment-from" class="mt-1 text-xs text-gray-400" aria-live="polite">正在读取余额…</p></div>
-        <p id="quick-repayment-debt" class="break-words text-sm text-gray-700 sm:col-span-2" aria-live="polite"></p>
-        <div class="sm:col-span-2"><label for="quick-repayment-mode" class="mb-1 block text-xs text-gray-500">还款方式</label><select id="quick-repayment-mode" name="mode" class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"><option value="custom">自定义还款（系统自动结清本期分期，信用卡可留溢缴款）</option><option value="installment_all">分期：全部结清</option><option value="minimum">按机构实际最低还款额还款，剩余普通欠款转分期</option></select></div>
-        <div id="quick-repayment-plan-field" class="hidden min-w-0 sm:col-span-2"><label for="quick-repayment-plan" class="mb-1 block text-xs text-gray-500">选择分期计划</label><select id="quick-repayment-plan" name="plan_id" disabled class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"></select></div>
-        <p id="quick-repayment-plans-status" class="break-words text-xs text-amber-700 sm:col-span-2"></p>
+        <div><label for="quick-repayment-to" class="mb-1 block text-xs text-gray-500">还款账户（信用账户）</label><select id="quick-repayment-to" name="to_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in repayment_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select><p data-account-balance-for="quick-repayment-to" class="mt-1 text-xs text-gray-400" aria-live="polite">正在读取余额…</p></div>
+        <div><label for="quick-repayment-from" class="mb-1 block text-xs text-gray-500">扣款账户（同币种）</label><select id="quick-repayment-from" name="from_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in ordinary_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select><p data-account-balance-for="quick-repayment-from" class="mt-1 text-xs text-gray-400" aria-live="polite">正在读取余额…</p></div>
+        <p id="quick-repayment-debt" class="break-words text-xs text-gray-500 sm:col-span-2" aria-live="polite"></p>
+        <div id="quick-repayment-summary" class="hidden grid grid-cols-1 gap-2.5 sm:col-span-2 sm:grid-cols-3" aria-live="polite">
+          <div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs text-gray-500">已出账应还</span>
+              <span id="quick-repayment-due-badge" class="hidden rounded-full bg-green-50 px-2 py-0.5 text-[11px] font-medium text-green-700">已还清</span>
+            </div>
+            <p id="quick-repayment-due-main" class="mt-1 font-mono text-base font-semibold text-gray-900"></p>
+            <p id="quick-repayment-due-sub" class="mt-1 break-words text-xs text-gray-500"></p>
+          </div>
+          <div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5">
+            <span class="text-xs text-gray-500">未出账</span>
+            <p id="quick-repayment-unbilled-main" class="mt-1 font-mono text-base font-semibold text-gray-900"></p>
+            <p id="quick-repayment-unbilled-sub" class="mt-1 break-words text-xs text-gray-500"></p>
+          </div>
+          <div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5">
+            <span id="quick-repayment-total-label" class="text-xs text-gray-500">当前欠款</span>
+            <p id="quick-repayment-total-main" class="mt-1 font-mono text-base font-semibold text-gray-900"></p>
+            <p id="quick-repayment-total-sub" class="mt-1 break-words text-xs text-gray-500"></p>
+          </div>
+        </div>
+        <div class="sm:col-span-2">
+          <label for="quick-repayment-mode" class="mb-1.5 block text-xs text-gray-500">还款方式</label>
+          <div id="quick-repayment-mode-tabs" class="grid grid-cols-1 gap-2 sm:grid-cols-3" role="group" aria-label="还款方式">
+            <button type="button" data-repayment-mode-tab="custom" aria-pressed="true" class="rounded-lg border border-blue-600 bg-blue-50 px-3 py-2 text-left text-sm font-medium text-blue-700">普通 / 账单还款</button>
+            <button type="button" data-repayment-mode-tab="installment_all" aria-pressed="false" class="rounded-lg border border-gray-200 bg-white px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50">一次性结清分期</button>
+            <button type="button" data-repayment-mode-tab="minimum" aria-pressed="false" class="rounded-lg border border-gray-200 bg-white px-3 py-2 text-left text-sm text-gray-700 hover:bg-gray-50">最低还款（剩余转分期）</button>
+          </div>
+          <select id="quick-repayment-mode" name="mode" class="sr-only"><option value="custom">普通 / 账单还款</option><option value="installment_all">一次性结清分期</option><option value="minimum">最低还款（剩余转分期）</option></select>
+        </div>
+        <div id="quick-repayment-plan-field" class="hidden min-w-0 sm:col-span-2"><label for="quick-repayment-plan" class="mb-1 block text-xs text-gray-500">选择要结清的分期</label><select id="quick-repayment-plan" name="plan_id" disabled class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"></select></div>
+        <p id="quick-repayment-plans-status" class="hidden break-words text-xs text-amber-700 sm:col-span-2"></p>
         <input id="quick-repayment-item" name="item_id" type="hidden" disabled>
         <input id="quick-repayment-ordinary" name="ordinary_cents" type="hidden" disabled>
         <input id="quick-repayment-remaining" name="remaining_cents" type="hidden" disabled>
-        <fieldset id="quick-repayment-minimum-fields" disabled class="hidden grid min-w-0 grid-cols-1 gap-3 rounded-lg border border-amber-200 p-3 sm:col-span-2 sm:grid-cols-2">
-          <p class="break-words text-xs text-amber-800 sm:col-span-2">请按机构账单手填实际最低还款额、利率、总手续费和期限；这里不推算最低还款额，仅将剩余普通欠款转分期，不新增消费、不改原资金记录。</p>
-          <div><label for="quick-repayment-term" class="mb-1 block text-xs text-gray-500">期限</label><select id="quick-repayment-term" name="installment_term" required class="w-full rounded-lg border bg-white px-3 py-2 text-sm"><option value="">请选择机构实际期限</option><option value="3">3 期</option><option value="6">6 期</option><option value="9">9 期</option><option value="12">12 期</option><option value="24">24 期</option><option value="36">3 年（36 期）</option><option value="60">5 年（60 期）</option><option value="120">10 年（120 期）</option><option value="180">15 年（180 期）</option><option value="240">20 年（240 期）</option><option value="360">30 年（360 期）</option></select></div>
+        <fieldset id="quick-repayment-minimum-fields" disabled class="hidden grid min-w-0 grid-cols-1 gap-3 rounded-lg border border-amber-200 bg-amber-50/40 p-3 sm:col-span-2 sm:grid-cols-2">
+          <p class="break-words text-xs text-amber-800 sm:col-span-2">按账单填写最低还款额、期数、利率和手续费，剩余普通欠款会自动生成分期。</p>
+          <div><label for="quick-repayment-term" class="mb-1 block text-xs text-gray-500">期数</label><select id="quick-repayment-term" name="installment_term" required class="w-full rounded-lg border bg-white px-3 py-2 text-sm"><option value="">请选择期数</option><option value="3">3 期</option><option value="6">6 期</option><option value="9">9 期</option><option value="12">12 期</option><option value="24">24 期</option><option value="36">3 年（36 期）</option><option value="60">5 年（60 期）</option><option value="120">10 年（120 期）</option><option value="180">15 年（180 期）</option><option value="240">20 年（240 期）</option><option value="360">30 年（360 期）</option></select></div>
           <div><label for="quick-repayment-method" class="mb-1 block text-xs text-gray-500">还款方式</label><select id="quick-repayment-method" name="installment_method" required class="w-full rounded-lg border bg-white px-3 py-2 text-sm"><option value="equal_payment">等额本息</option><option value="equal_principal">等额本金</option><option value="flat">等本等息</option></select></div>
-          <div><label for="quick-repayment-rate" class="mb-1 block text-xs text-gray-500">机构实际年利率（%）</label><input id="quick-repayment-rate" name="installment_annual_rate" type="number" min="0" max="100" step="0.01" required placeholder="按机构实际填写，可填 0" class="w-full rounded-lg border px-3 py-2 text-sm"></div>
-          <div><label for="quick-repayment-fee" class="mb-1 block text-xs text-gray-500">机构实际总手续费</label><input id="quick-repayment-fee" name="installment_fee" type="number" min="0" step="0.01" required placeholder="按机构实际填写，可填 0" class="w-full rounded-lg border px-3 py-2 text-sm"></div>
+          <div><label for="quick-repayment-rate" class="mb-1 block text-xs text-gray-500">年利率（%）</label><input id="quick-repayment-rate" name="installment_annual_rate" type="number" min="0" max="100" step="0.01" required placeholder="无利息填 0" class="w-full rounded-lg border px-3 py-2 text-sm"></div>
+          <div><label for="quick-repayment-fee" class="mb-1 block text-xs text-gray-500">总手续费</label><input id="quick-repayment-fee" name="installment_fee" type="number" min="0" step="0.01" required placeholder="无手续费填 0" class="w-full rounded-lg border px-3 py-2 text-sm"></div>
           <div class="sm:col-span-2"><label for="quick-repayment-first-due" class="mb-1 block text-xs text-gray-500">首期还款日</label><input id="quick-repayment-first-due" name="installment_first_due_date" type="date" required value="{{ first_due_date }}" class="min-w-0 w-full rounded-lg border px-3 py-2 text-sm"></div>
-          <p id="quick-repayment-minimum-preview" class="break-words text-sm text-gray-700 sm:col-span-2" aria-live="polite"></p>
+          <p id="quick-repayment-minimum-preview" class="break-words text-xs text-gray-700 sm:col-span-2" aria-live="polite"></p>
         </fieldset>
-        <p id="quick-repayment-preview" class="break-words text-sm text-gray-700 sm:col-span-2" aria-live="polite"></p>
-        <p class="break-words text-xs text-gray-500 sm:col-span-2">仅记录已实际完成的还款，不连接银行、不发起真实扣款；分期还款额含所选期次的本金、利息和手续费。</p>
+        <div id="quick-repayment-quickfill" class="hidden flex flex-wrap items-center gap-2 sm:col-span-2">
+          <span class="text-xs text-gray-500">快捷填入：</span>
+          <button id="quick-repayment-fill-due" type="button" class="hidden rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100"></button>
+          <button id="quick-repayment-fill-all" type="button" class="hidden rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50"></button>
+          <button id="quick-repayment-fill-debt" type="button" class="hidden rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50"></button>
+        </div>
+        <p id="quick-repayment-preview" class="hidden break-words rounded-lg bg-blue-50/70 px-3 py-2 text-xs text-blue-900 sm:col-span-2" aria-live="polite"></p>
+        <p class="break-words text-xs text-gray-400 sm:col-span-2">仅记账，不会发起实际扣款。</p>
       </fieldset>
       <fieldset data-quick-fields="savings" disabled class="hidden grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-        <div class="sm:col-span-2"><label for="quick-savings-project" class="mb-1 block text-xs text-gray-500">攒钱项目</label><select id="quick-savings-project" name="project_id" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for project in savings_projects %}<option value="{{ project.id }}" data-currency="{{ project.currency }}">{{ project.name }} · {{ project.account_name }} · {{ project.currency }}</option>{% endfor %}</select><p class="mt-1 text-xs text-gray-500">从未冻结的附属账户余额内部划入，不产生外部转账；划入后资金冻结，只能通过攒钱页特殊情况转出。</p></div>
+        <div class="sm:col-span-2"><label for="quick-savings-project" class="mb-1 block text-xs text-gray-500">攒钱项目</label><select id="quick-savings-project" name="project_id" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for project in savings_projects %}<option value="{{ project.id }}" data-currency="{{ project.currency }}">{{ project.name }} · {{ project.account_name }} · {{ project.currency }}</option>{% endfor %}</select><p class="mt-1 text-xs text-gray-500">从绑定账户冻结，不产生转账；需要用钱时可在攒钱页取回或兑现。</p></div>
       </fieldset>
       <p id="quick-entry-unavailable" class="hidden text-sm text-amber-700" role="status"></p>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -53,11 +87,11 @@
       <fieldset data-quick-fields="transfer" disabled class="hidden min-w-0">
         <div id="quick-transfer-settings" class="rounded-lg border border-gray-200 p-3">
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div><label for="quick-transfer-fee-rate" class="mb-1 block text-xs text-gray-500">转账费率（%）</label><input id="quick-transfer-fee-rate" name="fee_rate" type="number" min="0" max="100" step="0.01" placeholder="来源账户默认费率" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono"><p class="mt-1 text-xs text-gray-400">留空使用来源默认，填 0 覆盖默认。</p></div>
-            <div><label id="quick-transfer-fee-amount-label" for="quick-transfer-fee-amount" class="mb-1 block text-xs text-gray-500">手续费金额（转出账户原币）</label><input id="quick-transfer-fee-amount" name="fee_amount" type="number" min="0" step="0.01" placeholder="留空按费率计算" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono"><p class="mt-1 text-xs text-gray-400">手填金额优先，填 0 免手续费。</p></div>
-            <div id="quick-transfer-to-amount-field" class="hidden sm:col-span-2"><label id="quick-transfer-to-amount-label" for="quick-transfer-to-amount" class="mb-1 block text-xs text-gray-500">实际转入金额</label><input id="quick-transfer-to-amount" name="to_amount" type="number" step="0.01" min="0.01" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono"></div>
+            <div><label for="quick-transfer-fee-rate" class="mb-1 block text-xs text-gray-500">转账费率（%）</label><input id="quick-transfer-fee-rate" name="fee_rate" type="number" min="0" max="100" step="0.01" placeholder="账户默认费率" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono"><p class="mt-1 text-xs text-gray-400">留空按账户默认，填 0 免收。</p></div>
+            <div><label id="quick-transfer-fee-amount-label" for="quick-transfer-fee-amount" class="mb-1 block text-xs text-gray-500">手续费金额</label><input id="quick-transfer-fee-amount" name="fee_amount" type="number" min="0" step="0.01" placeholder="留空按费率算" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono"><p class="mt-1 text-xs text-gray-400">手填优先，填 0 免收。</p></div>
+            <div id="quick-transfer-to-amount-field" class="hidden sm:col-span-2"><label id="quick-transfer-to-amount-label" for="quick-transfer-to-amount" class="mb-1 block text-xs text-gray-500">实际到账金额</label><input id="quick-transfer-to-amount" name="to_amount" type="number" step="0.01" min="0.01" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono"></div>
             <p id="quick-transfer-quote-status" class="hidden break-words text-xs text-gray-500 sm:col-span-2" aria-live="polite"></p>
-            <p id="quick-transfer-fee-preview" class="break-words text-xs text-gray-500 sm:col-span-2" aria-live="polite">手续费在本金之外扣除，计入支出及预算。</p>
+            <p id="quick-transfer-fee-preview" class="break-words text-xs text-gray-500 sm:col-span-2" aria-live="polite">手续费另扣，计入支出。</p>
           </div>
         </div>
       </fieldset>
@@ -75,7 +109,7 @@
       </fieldset>
       <fieldset data-quick-fields="bill" class="min-w-0">
         <label class="inline-flex items-center gap-2 text-sm"><input id="quick-is-private" type="checkbox" name="is_private" value="true"> 隐私账单</label>
-        <p class="mt-1 text-xs text-gray-400">收入和支出可设为隐私账单；详情仅在隐私模式解锁后查看。</p>
+        <p class="mt-1 text-xs text-gray-400">开启后，详情只在隐私模式解锁时显示。</p>
       </fieldset>
       <div><label for="quick-note" class="mb-1 block text-xs text-gray-500">备注（可选）</label><textarea id="quick-note" name="note" rows="2" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"></textarea></div>
       <div class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 pt-4">
@@ -89,7 +123,7 @@
     <details id="receipt-scanner" class="mb-4 rounded-lg border border-violet-200 bg-violet-50">
       <summary class="cursor-pointer px-3 py-2 text-sm font-medium text-violet-900">扫描票据</summary>
       <div class="border-t border-violet-200 p-3 space-y-3">
-        <p class="text-xs text-violet-800">图片仅在浏览器内处理，不会上传；只有点击“使用 AI 整理”时，OCR 文字才由浏览器直接发送到你配置的 URL。</p>
+        <p class="text-xs text-violet-800">图片只在本机识别，不上传服务器；点“使用 AI 整理”时才会把识别文字发到下方地址。</p>
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
           <div class="space-y-3">
             <div><label class="block text-xs text-violet-800 mb-1">票据图片</label><input id="receipt-image" type="file" accept="image/*" capture="environment" class="block w-full text-sm text-gray-700 file:mr-3 file:rounded file:border-0 file:bg-violet-100 file:px-3 file:py-1.5 file:text-violet-800"></div>
@@ -104,14 +138,14 @@
           <summary class="cursor-pointer px-3 py-2 text-sm text-violet-900">可选：AI 整理设置（仅保存在这个浏览器）</summary>
           <div class="border-t border-violet-100 p-3 space-y-3">
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3"><div><label class="block text-xs text-gray-600 mb-1">Chat Completions 完整 URL</label><input id="receipt-ai-url" type="url" placeholder="http://localhost:11434/v1/chat/completions" class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm"></div><div><label class="block text-xs text-gray-600 mb-1">模型</label><input id="receipt-ai-model" placeholder="例如：qwen3" class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm"></div></div>
-            <div><label class="block text-xs text-gray-600 mb-1">API Key</label><input id="receipt-ai-key" type="password" autocomplete="off" placeholder="只保留到本页关闭或刷新" class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm"><p class="text-xs text-gray-500 mt-1">URL 和模型存于本浏览器 localStorage，API Key 不保存；目标服务需允许本站 CORS 请求。</p></div>
+            <div><label class="block text-xs text-gray-600 mb-1">API Key</label><input id="receipt-ai-key" type="password" autocomplete="off" placeholder="关闭或刷新页面后清空" class="w-full rounded border border-gray-300 px-3 py-1.5 text-sm"><p class="text-xs text-gray-500 mt-1">地址和模型只保存在当前浏览器，API Key 不保存；接口需允许跨域访问。</p></div>
             <div class="flex flex-wrap items-center gap-2"><button id="receipt-ai-fill" type="button" class="bg-violet-700 text-white text-sm px-3 py-1.5 rounded disabled:opacity-50">使用 AI 整理并填入</button><span id="receipt-ai-status" class="text-xs text-violet-800" aria-live="polite"></span></div>
           </div>
         </details>
       </div>
     </details>
       <div id="quick-batch-panel" class="hidden mt-4 rounded-lg border border-blue-200 bg-blue-50 p-3">
-        <div class="flex flex-wrap items-center justify-between gap-3"><div><h3 class="text-sm font-medium text-blue-900">待批量提交 <span id="quick-batch-count">0</span> 条</h3><p class="mt-1 text-xs text-blue-700">最多 100 条；整批校验通过后一次写入。</p></div><div class="flex gap-2"><button id="quick-batch-clear" type="button" class="rounded border border-blue-300 bg-white px-3 py-1.5 text-sm text-blue-700">清空</button><button id="quick-batch-submit" type="button" class="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-50">提交全部</button></div></div>
+        <div class="flex flex-wrap items-center justify-between gap-3"><div><h3 class="text-sm font-medium text-blue-900">待批量提交 <span id="quick-batch-count">0</span> 条</h3><p class="mt-1 text-xs text-blue-700">最多 100 条，一起保存。</p></div><div class="flex gap-2"><button id="quick-batch-clear" type="button" class="rounded border border-blue-300 bg-white px-3 py-1.5 text-sm text-blue-700">清空</button><button id="quick-batch-submit" type="button" class="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-50">提交全部</button></div></div>
         <div id="quick-batch-list" class="mt-3 space-y-2"></div>
         <p id="quick-batch-status" class="mt-3 text-sm text-blue-800" aria-live="polite"></p>
       </div>
@@ -154,7 +188,7 @@
     buttons.forEach(button => button.disabled = busy || (editing && !['income', 'expense'].includes(button.dataset.quickMode)));
     form.inert = busy;
     const currency = account.selectedOptions[0]?.dataset.currency || '';
-    const label = family === 'transfer' ? '转出金额' : family === 'repayment' ? (document.getElementById('quick-repayment-mode').value === 'minimum' ? '机构实际最低还款额' : '还款扣款金额') : family === 'savings' ? '存入金额' : '金额';
+    const label = family === 'transfer' ? '转出金额' : family === 'repayment' ? (document.getElementById('quick-repayment-mode').value === 'minimum' ? '最低还款额' : '还款金额') : family === 'savings' ? '存入金额' : '金额';
     amountLabel.textContent = `${label}${currency ? `（${currency}）` : ''}`;
   };
   const selectMode = mode => {
@@ -361,7 +395,7 @@
     return cents <= maxCents ? cents : null;
   };
   const formatCents = cents => `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
-  const explanation = '手续费以来源原币在本金之外额外扣除，计入支出及预算，不减少实际转入本金。';
+  const explanation = '手续费另扣，计入支出。';
   const updatePreview = () => {
     const option = from.selectedOptions[0];
     const currency = option?.dataset.currency || '';
@@ -370,14 +404,14 @@
     const bps = parseHundredths(rate.value.trim() || option?.dataset.transferFeeRate || '0');
     const automatic = principal !== null && bps !== null && bps <= 10000n
       ? (principal * bps + 5000n) / 10000n : null;
-    fee.placeholder = automatic !== null ? `按费率：${formatCents(automatic)} ${currency}` : '留空按费率计算';
+    fee.placeholder = automatic !== null ? `按费率约 ${formatCents(automatic)} ${currency}` : '留空按费率算';
     const overridden = fee.value.trim() !== '';
     const effective = overridden ? parseHundredths(fee.value) : automatic;
     if (effective === null || principal === null || principal + effective > maxCents) {
-      preview.textContent = `请输入有效本金${overridden ? '和手续费金额' : '和费率'}以预览。${explanation}`;
+      preview.textContent = explanation;
       return;
     }
-    preview.textContent = `${overridden ? '手填手续费（优先）' : '按费率计算手续费'}：${formatCents(effective)} ${currency}；来源合计扣除：${formatCents(principal + effective)} ${currency}。${explanation}`;
+    preview.textContent = `${overridden ? '手填手续费' : '手续费'} ${formatCents(effective)} ${currency}，共扣 ${formatCents(principal + effective)} ${currency}（${explanation}）`;
   };
   const restoreDefaultRate = () => {
     rate.value = from.selectedOptions[0]?.dataset.transferFeeRate || '0';
@@ -398,6 +432,7 @@
   const to = document.getElementById('quick-repayment-to');
   const from = document.getElementById('quick-repayment-from');
   const mode = document.getElementById('quick-repayment-mode');
+  const modeTabs = Array.from(document.querySelectorAll('[data-repayment-mode-tab]'));
   const plan = document.getElementById('quick-repayment-plan');
   const item = document.getElementById('quick-repayment-item');
   const ordinary = document.getElementById('quick-repayment-ordinary');
@@ -405,6 +440,19 @@
   const minimumFields = document.getElementById('quick-repayment-minimum-fields');
   const amount = document.getElementById('quick-transfer-amount');
   const debt = document.getElementById('quick-repayment-debt');
+  const summary = document.getElementById('quick-repayment-summary');
+  const dueBadge = document.getElementById('quick-repayment-due-badge');
+  const dueMain = document.getElementById('quick-repayment-due-main');
+  const dueSub = document.getElementById('quick-repayment-due-sub');
+  const unbilledMain = document.getElementById('quick-repayment-unbilled-main');
+  const unbilledSub = document.getElementById('quick-repayment-unbilled-sub');
+  const totalLabel = document.getElementById('quick-repayment-total-label');
+  const totalMain = document.getElementById('quick-repayment-total-main');
+  const totalSub = document.getElementById('quick-repayment-total-sub');
+  const quickfill = document.getElementById('quick-repayment-quickfill');
+  const fillDue = document.getElementById('quick-repayment-fill-due');
+  const fillAll = document.getElementById('quick-repayment-fill-all');
+  const fillDebt = document.getElementById('quick-repayment-fill-debt');
   const preview = document.getElementById('quick-repayment-preview');
   const minimumPreview = document.getElementById('quick-repayment-minimum-preview');
   const plansStatus = document.getElementById('quick-repayment-plans-status');
@@ -424,6 +472,70 @@
   };
   const formatCents = cents => `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
   const selectedPlan = () => options?.plans.find(value => String(value.id) === plan.value);
+  const fillAmount = value => {
+    amount.value = value;
+    amount.dispatchEvent(new Event('input', { bubbles: true }));
+    amount.dispatchEvent(new Event('change', { bubbles: true }));
+    amount.focus();
+  };
+  const syncModeTabs = hasPlans => {
+    for (const tab of modeTabs) {
+      const value = tab.dataset.repaymentModeTab;
+      const disabled = value === 'installment_all' && options && !hasPlans;
+      const selected = mode.value === value;
+      tab.disabled = !!disabled;
+      tab.classList.toggle('hidden', !!disabled);
+      tab.setAttribute('aria-pressed', String(selected));
+      tab.classList.toggle('border-blue-600', selected);
+      tab.classList.toggle('bg-blue-50', selected);
+      tab.classList.toggle('text-blue-700', selected);
+      tab.classList.toggle('font-medium', selected);
+      tab.classList.toggle('border-gray-200', !selected);
+      tab.classList.toggle('bg-white', !selected);
+      tab.classList.toggle('text-gray-700', !selected);
+    }
+  };
+  const renderSummary = payload => {
+    if (!payload) {
+      summary.classList.add('hidden');
+      debt.classList.remove('hidden');
+      return;
+    }
+    const c = payload.currency;
+    const settled = payload.due_total_cents === '0' && !!payload.settled_due_date;
+    dueBadge.classList.toggle('hidden', !settled);
+    dueMain.textContent = `${c} ${payload.due_total_amount}`;
+    dueMain.className = `mt-1 font-mono text-base font-semibold ${payload.due_total_cents !== '0' ? 'text-gray-900' : 'text-gray-500'}`;
+    if (settled) {
+      dueSub.textContent = `${payload.settled_due_date} 已还 ${c} ${payload.settled_paid_amount}`;
+    } else {
+      let dueText = `普通 ${payload.due_ordinary_amount} · 分期 ${payload.due_installment_amount}`;
+      if (payload.due_paid_cents !== '0') dueText += `（原 ${payload.due_billed_amount}，已还 ${payload.due_paid_amount}）`;
+      dueSub.textContent = dueText;
+    }
+    unbilledMain.textContent = `${c} ${payload.unbilled_total_amount}`;
+    unbilledMain.className = `mt-1 font-mono text-base font-semibold ${payload.unbilled_total_cents !== '0' ? 'text-gray-900' : 'text-gray-500'}`;
+    let unbilledText = `普通 ${payload.unbilled_ordinary_amount} · 分期 ${payload.unbilled_installment_amount}`;
+    if (payload.unbilled_paid_cents !== '0') unbilledText += `（已还 ${payload.unbilled_paid_amount}）`;
+    unbilledSub.textContent = unbilledText;
+    const hasOverpayment = payload.overpayment_cents && payload.overpayment_cents !== '0';
+    if (hasOverpayment && payload.actual_debt_cents === '0') {
+      totalLabel.textContent = '当前溢缴款';
+      totalMain.textContent = `${c} ${payload.overpayment_amount}`;
+      totalMain.className = 'mt-1 font-mono text-base font-semibold text-green-700';
+      totalSub.textContent = `普通欠款 ${payload.ordinary_amount}`;
+    } else {
+      totalLabel.textContent = '当前欠款';
+      totalMain.textContent = `${c} ${payload.actual_debt_amount}`;
+      totalMain.className = `mt-1 font-mono text-base font-semibold ${payload.actual_debt_cents !== '0' ? 'text-gray-900' : 'text-gray-500'}`;
+      const subParts = [`普通欠款 ${payload.ordinary_amount}`];
+      if (!payload.allow_overpayment) subParts.push(`最多可还 ${payload.max_custom_amount}`);
+      else if (hasOverpayment) subParts.push(`溢缴款 ${payload.overpayment_amount}`);
+      totalSub.textContent = subParts.join(' · ');
+    }
+    debt.classList.add('hidden');
+    summary.classList.remove('hidden');
+  };
   const filterSources = () => {
     const old = from.value;
     const currency = to.selectedOptions[0]?.dataset.currency;
@@ -439,14 +551,15 @@
   };
   const update = () => {
     if (!active()) return;
-    const minimum = mode.value === 'minimum';
+    const hasPlans = options ? options.plans.some(value => value.state === 'active' && value.next_item_id != null) : true;
     const allOption = mode.querySelector('option[value="installment_all"]');
     if (allOption && options) {
-      const hasPlans = options.plans.length > 0;
       allOption.hidden = !hasPlans;
       allOption.disabled = !hasPlans;
       if (!hasPlans && mode.value === 'installment_all') mode.value = 'custom';
     }
+    syncModeTabs(hasPlans);
+    const minimum = mode.value === 'minimum';
     const planned = isPlan();
     const allowOverpayment = !planned && !minimum && options?.allow_overpayment === true;
     const selected = selectedPlan();
@@ -467,9 +580,37 @@
     amount.setCustomValidity('');
     preview.textContent = '';
     minimumPreview.textContent = '';
+    if (!planned && !minimum && options) {
+      const dueCents = BigInt(options.due_total_cents);
+      const unbilledCents = BigInt(options.unbilled_total_cents);
+      const allBillCents = allowOverpayment ? (dueCents + unbilledCents) : BigInt(options.max_custom_cents ?? options.ordinary_cents);
+      const debtCents = BigInt(options.actual_debt_cents ?? '0');
+      const showDue = dueCents > 0n;
+      const showAll = allBillCents > 0n && allBillCents !== dueCents;
+      const showDebt = allowOverpayment && debtCents > 0n && debtCents !== dueCents && debtCents !== allBillCents;
+      fillDue.classList.toggle('hidden', !showDue);
+      if (showDue) {
+        fillDue.textContent = `填已出账 ${options.due_total_amount}`;
+        fillDue.dataset.fillValue = options.due_total_amount;
+      }
+      fillAll.classList.toggle('hidden', !showAll);
+      if (showAll) {
+        const formatted = formatCents(allBillCents);
+        fillAll.textContent = `填全部账单 ${formatted}`;
+        fillAll.dataset.fillValue = formatted;
+      }
+      fillDebt.classList.toggle('hidden', !showDebt);
+      if (showDebt) {
+        fillDebt.textContent = `填当前欠款 ${options.actual_debt_amount}`;
+        fillDebt.dataset.fillValue = options.actual_debt_amount;
+      }
+      quickfill.classList.toggle('hidden', !(showDue || showAll || showDebt));
+    } else {
+      quickfill.classList.add('hidden');
+    }
     if (planned) {
       amount.value = selected ? selected.remaining_amount : '';
-      if (selected) preview.textContent = `全部结清合计扣款：${amount.value} ${currency}（含本金、利息、手续费）。`;
+      if (selected) preview.textContent = `本次结清全部剩余分期，扣款 ${amount.value} ${currency}（含利息和手续费）。`;
     } else if (options) {
       const cents = parseAmount(amount.value);
       const ordinaryCents = BigInt(options.ordinary_cents);
@@ -477,30 +618,32 @@
       const limitCents = minimum ? ordinaryCents : maxCustomCents;
       if (cents !== null && (cents <= 0n || (!allowOverpayment && (cents > limitCents || (minimum && cents === ordinaryCents))))) {
         amount.setCustomValidity(minimum
-          ? '最低还款额须大于 0 且小于普通欠款，确保有剩余本金可转分期。'
-          : '还款金额须大于 0 且不超过本期账单与未出账可还上限。');
+          ? '最低还款额必须大于 0 且小于普通欠款。'
+          : '还款金额不能超过当前可还上限。');
       }
       if (minimum) {
         minimumPreview.textContent = cents !== null && cents > 0n && cents < ordinaryCents
-          ? `本次扣款：${formatCents(cents)} ${currency}；剩余普通欠款转分期本金：${formatCents(ordinaryCents - cents)} ${currency}（不含新分期利息和手续费）。`
-          : '输入机构实际最低还款额后，预览剩余普通欠款转分期本金。';
+          ? `本次先还 ${formatCents(cents)} ${currency}，剩下 ${formatCents(ordinaryCents - cents)} ${currency} 转为新分期本金。`
+          : '填写最低还款额后，这里会显示转分期本金。';
       } else if (cents !== null) {
         const hasDebt = BigInt(options.actual_debt_cents ?? options.ordinary_cents) > 0n;
         preview.textContent = allowOverpayment
           ? (hasDebt
-            ? `本次信用卡还款：${formatCents(cents)} ${currency}，按账单日自动结清本期已出账分期，超出部分可结清下期待出账分期或保留为溢缴款。`
-            : `本次信用卡存入溢缴款：${formatCents(cents)} ${currency}，零欠款或正余额时不会自动标记分期已还。`)
-          : `本次信贷还款：${formatCents(cents)} ${currency}，按账单日自动结清本期已出账分期，上限 ${options.max_custom_amount} ${currency}。`;
+            ? `还款 ${formatCents(cents)} ${currency}：会自动结清本期已出账分期，多出的部分抵未出账或留作溢缴款。`
+            : `存入溢缴款 ${formatCents(cents)} ${currency}：当前无欠款，不会自动标记分期已还。`)
+          : `还款 ${formatCents(cents)} ${currency}：会自动结清本期已出账分期，最多可还 ${options.max_custom_amount} ${currency}。`;
       }
     }
+    preview.classList.toggle('hidden', !preview.textContent);
+    plansStatus.classList.toggle('hidden', !plansStatus.textContent);
     let message = '';
     if (!to.value) message = '请先创建信用账户。';
     else if (!from.value) message = '没有同币种的非信用扣款账户，请先创建资金账户。';
-    else if (loading) message = '正在刷新还款选项…';
-    else if (!options) message = '还款选项不可用，请重新选择信用账户或还款方式以重试。';
-    else if (planned && !selected) message = '没有可偿还的有效分期计划；退款待核对或已全额退款计划不可还款。';
-    else if (minimum && BigInt(options.ordinary_cents) <= 0n) message = '该信用账户当前没有可转分期的普通欠款。';
-    else if (!planned && !minimum && !allowOverpayment && BigInt(options.max_custom_cents ?? options.ordinary_cents) <= 0n) message = '该信用账户当前没有可偿还的欠款或账单。';
+    else if (loading) message = '正在读取账单…';
+    else if (!options) message = '账单信息读取失败，请重新选择账户重试。';
+    else if (planned && !selected) message = '当前没有可结清的分期。';
+    else if (minimum && BigInt(options.ordinary_cents) <= 0n) message = '当前没有可转分期的普通欠款。';
+    else if (!planned && !minimum && !allowOverpayment && BigInt(options.max_custom_cents ?? options.ordinary_cents) <= 0n) message = '当前没有需要还的账单。';
     root.dataset.repaymentUnavailable = message;
     root.dispatchEvent(new Event('quick-entry-check'));
   };
@@ -513,7 +656,8 @@
     const priorPlan = plan.value;
     options = null;
     loading = !!accountId;
-    debt.textContent = accountId ? '正在读取账单应还与分期计划…' : '';
+    renderSummary(null);
+    debt.textContent = accountId ? '正在读取账单…' : '';
     plan.replaceChildren();
     plansStatus.textContent = '';
     update();
@@ -530,36 +674,25 @@
       if (!response.ok) throw new Error(window.harukaReadErrorResponse ? await window.harukaReadErrorResponse(response) : `请求失败（HTTP ${response.status}）`);
       const payload = await response.json();
       if (number !== requestNumber || !active() || to.value !== accountId || mode.value !== requestedMode) return false;
-      if (!payload.ok || String(payload.account_id) !== accountId || payload.currency !== to.selectedOptions[0]?.dataset.currency) throw new Error(payload.error || payload.message || '还款选项与所选账户不一致。');
+      if (!payload.ok || String(payload.account_id) !== accountId || payload.currency !== to.selectedOptions[0]?.dataset.currency) throw new Error(payload.error || payload.message || '账单信息与所选账户不一致。');
       options = payload;
-      const parts = [
-        `当前欠款 ${payload.actual_debt_amount} ${payload.currency}`,
-        `已出账应还 ${payload.due_total_amount} ${payload.currency}（普通 ${payload.due_ordinary_amount} + 分期 ${payload.due_installment_amount}` + (payload.due_paid_cents !== '0' ? `；原应还 ${payload.due_billed_amount} / 已还 ${payload.due_paid_amount}` : '') + '）',
-        `未出账 ${payload.unbilled_total_amount} ${payload.currency}（普通 ${payload.unbilled_ordinary_amount} + 待出账分期 ${payload.unbilled_installment_amount}` + (payload.unbilled_paid_cents !== '0' ? `；已还 ${payload.unbilled_paid_amount}` : '') + '）',
-        `普通欠款 ${payload.ordinary_amount} ${payload.currency}`
-      ];
-      if (payload.due_total_cents === '0' && payload.settled_due_date) {
-        parts.push(`本期 ${payload.settled_due_date} 账单已还清（应还 ${payload.settled_billed_amount} / 已还 ${payload.settled_paid_amount}）`);
-      }
-      if (payload.overpayment_cents && payload.overpayment_cents !== '0') {
-        parts.push(`当前溢缴款 ${payload.overpayment_amount} ${payload.currency}`);
-      }
-      debt.textContent = `${parts.join(' · ')}。`;
+      renderSummary(payload);
       for (const value of payload.plans) {
         if (value.state !== 'active') continue;
         if (value.next_item_id == null) continue;
         const option = document.createElement('option');
         option.value = String(value.id);
-        option.textContent = `${value.title} · 本期 ${value.next_amount} · 剩余合计 ${value.remaining_amount} ${payload.currency}`;
+        option.textContent = `${value.title} · 本期 ${value.next_amount} · 剩余 ${value.remaining_amount} ${payload.currency}`;
         plan.append(option);
       }
       if (Array.from(plan.options).some(option => option.value === priorPlan)) plan.value = priorPlan;
-      plansStatus.textContent = payload.plans.filter(value => value.state !== 'active').map(value => `${value.title}：${value.state === 'refunded' ? '已全额退款，未还期次终止' : '退款已变更，暂停还款，请到分期页面手动核对剩余计划'}`).join('；');
+      plansStatus.textContent = payload.plans.filter(value => value.state !== 'active').map(value => `${value.title}：${value.state === 'refunded' ? '已全额退款，无需还款' : '退款有变动，请先到分期页核对'}`).join('；');
       return true;
     } catch (error) {
       if (number !== requestNumber || error.name === 'AbortError') return false;
       options = null;
-      debt.textContent = `还款选项读取失败：${error.message}`;
+      renderSummary(null);
+      debt.textContent = `账单读取失败：${error.message}`;
       status.className = 'text-sm text-red-600';
       status.textContent = `${status.textContent.startsWith('正在保存') ? '' : status.textContent + ' '}${debt.textContent}`;
       return false;
@@ -574,15 +707,23 @@
   root.harukaRefreshRepayments = refresh;
   root.harukaPrepareRepayment = async () => {
     const before = baseline();
-    if (!await refresh()) throw new Error('未保存：无法刷新还款选项，请重试。');
-    if (before !== baseline()) throw new Error('未保存：欠款或分期计划已变化，请核对最新金额和期次后再次确认。');
+    if (!await refresh()) throw new Error('未保存：无法刷新账单，请重试。');
+    if (before !== baseline()) throw new Error('未保存：账单或分期已变化，请核对最新金额后再确认。');
     if (root.dataset.repaymentUnavailable || !form.reportValidity()) throw new Error(root.dataset.repaymentUnavailable || '请核对还款表单。');
   };
   root.harukaRepaymentConfirmation = () => {
     const currency = to.selectedOptions[0]?.dataset.currency || '';
-    const labels = { custom: '普通欠款还款', installment_all: '分期全部结清', minimum: '最低还款并将剩余普通欠款转分期' };
-    return `确认记录${labels[mode.value]}？\n资金账户：${from.selectedOptions[0]?.textContent}\n信用账户：${to.selectedOptions[0]?.textContent}\n本次扣款：${amount.value} ${currency}${mode.value === 'minimum' ? '\n' + minimumPreview.textContent : ''}\n仅记录已实际完成的还款，不连接银行、不发起真实扣款。`;
+    const labels = { custom: '账单还款', installment_all: '一次性结清分期', minimum: '最低还款并转分期' };
+    return `确认记录${labels[mode.value]}？\n扣款账户：${from.selectedOptions[0]?.textContent}\n还款账户：${to.selectedOptions[0]?.textContent}\n扣款金额：${amount.value} ${currency}${mode.value === 'minimum' ? '\n' + minimumPreview.textContent : ''}\n仅记账，不会实际扣款。`;
   };
+  modeTabs.forEach(tab => tab.addEventListener('click', () => {
+    if (tab.disabled || mode.value === tab.dataset.repaymentModeTab) return;
+    mode.value = tab.dataset.repaymentModeTab;
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+  }));
+  [fillDue, fillAll, fillDebt].forEach(button => button.addEventListener('click', () => {
+    if (button.dataset.fillValue) fillAmount(button.dataset.fillValue);
+  }));
   to.addEventListener('change', () => { filterSources(); refresh(); });
   mode.addEventListener('change', () => { amount.value = ''; refresh(); });
   from.addEventListener('change', update);
@@ -632,12 +773,12 @@
     const active = quickForm.dataset.quickForm === 'transfer';
     const positive = !state?.error && state?.payload?.can_transfer_out === true && BigInt(state.payload.balance_cents) > 0n;
     allBalance.disabled = !active || root.dataset.submitting === 'true' || !positive || state.loading;
-    allBalanceStatus.textContent = !active ? '仅转账时可填入全部余额。'
-      : !transferFrom.value ? root.dataset.transferSourceUnavailable || '没有可用来源账户。'
-      : !state || state.loading ? '正在读取最新余额，暂不可用。'
-      : state.error ? `全部余额不可用：${state.error}`
-      : !positive ? '余额为零或负数，无法填入全部余额。'
-      : '点击后重新读取来源账户最新原币余额并填入本金。';
+    allBalanceStatus.textContent = !active ? ''
+      : !transferFrom.value ? root.dataset.transferSourceUnavailable || '没有可用的转出账户。'
+      : !state || state.loading ? '读取余额中…'
+      : state.error ? `读取失败：${state.error}`
+      : !positive ? '余额不足，无法填入。'
+      : '点“全部余额”自动填入可用本金（不含手续费）。';
   };
   const renderBalances = () => {
     for (const option of creditSources) {
@@ -736,7 +877,7 @@
     transferAmount.value = `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
     transferAmount.dispatchEvent(new Event('input', { bubbles: true }));
     transferAmount.dispatchEvent(new Event('change', { bubbles: true }));
-    allBalanceStatus.textContent = '已填入最新全部余额作为本金；另有手续费时可能余额不足。';
+    allBalanceStatus.textContent = '已填入全部余额（不含手续费）。';
   });
   refreshAllBalances();
 

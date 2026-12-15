@@ -4,7 +4,7 @@
 <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
   <div>
     <h1 class="text-xl font-bold">攒钱</h1>
-    <p class="text-sm text-gray-500 mt-1">攒钱账户原则上只进不出。特殊转出必须填写原因并再次确认。</p>
+    <p class="text-sm text-gray-500 mt-1">存进项目的钱会先冻结在绑定账户里；急用时可填写原因取回。</p>
   </div>
   <a href="/savings/new" class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-blue-700">新建攒钱项目</a>
 </div>
@@ -12,13 +12,13 @@
 <div id="savings-run-status" class="hidden mb-5 rounded-lg border p-4 text-sm" role="status" aria-live="polite"></div>
 {% if legacy_targets %}
 <section class="mb-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-  <p>有历史攒钱项目还没有目标金额。目标金额与附属账户余额独立，请补齐一次；补齐后不会再提示。</p>
+  <p>有旧的攒钱项目还没填目标金额，请先补齐。</p>
   <a href="/savings/targets" class="mt-2 inline-block font-medium text-amber-900 underline">去补齐目标金额</a>
 </section>
 {% endif %}
 
 {% if !has_projects %}
-<p class="text-sm text-gray-500">还没有攒钱项目。先新建一个项目，并把一个普通账户设为只进不出的攒钱账户。</p>
+<p class="text-sm text-gray-500">还没有攒钱项目，先新建一个并绑定普通账户吧。</p>
 {% else %}
 <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
   {% for project in projects %}
@@ -26,7 +26,7 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div class="min-w-0">
         <h2 class="font-medium break-words">{{ project.name }}</h2>
-        <p class="mt-1 text-xs text-gray-500">{{ project.account_name }} · {% if project.realized && project.kind == "item" %}已兑现，账户已解锁{% else if project.realized %}目标达成，资金仍锁定{% else %}只进不出{% endif %}</p>
+        <p class="mt-1 text-xs text-gray-500">{{ project.account_name }} · {% if project.realized && project.kind == "item" %}已兑现，金额已解锁{% else if project.realized %}已达成，金额继续冻结{% else %}冻结中{% endif %}</p>
       </div>
       <div class="flex flex-wrap gap-1">
         <span class="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">{{ project.kind_label }}</span>
@@ -55,45 +55,45 @@
 
     {% if !project.realized %}
     <form method="post" action="/savings/{{ project.id }}/deposit" class="mt-4 border-t border-gray-100 pt-3">
-      <h3 class="text-xs font-semibold text-gray-700">从附属账户未冻结余额划入</h3>
-      <p class="mt-1 text-xs text-gray-500">不从外部账户转入；只在该附属账户内部把可用余额划入攒钱资金池。</p>
+      <h3 class="text-xs font-semibold text-gray-700">存入本项目</h3>
+      <p class="mt-1 text-xs text-gray-500">把绑定账户的可用余额冻结到这个项目，不产生转账。</p>
       <div class="mt-2 flex flex-wrap gap-2">
         <input name="amount" type="number" min="0.01" step="0.01" required placeholder="金额" class="min-w-0 flex-1 rounded border px-2 py-1.5 text-sm font-mono">
-        <button class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-blue-700">划入</button>
+        <button class="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-blue-700">存入</button>
       </div>
     </form>
     {% endif %}
 
     {% if project.can_redeem %}
     <details class="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
-      <summary class="cursor-pointer text-xs font-semibold text-emerald-900">兑现实体物品</summary>
-      <p class="mt-2 text-xs text-emerald-800">确认已兑现后项目直接显示“已兑现”，附属账户里的全部资金立即解除冻结，可自由使用；实际购买支出请在兑现后按普通账单记录，不再从攒钱账户自动扣款。</p>
-      <form method="post" action="/savings/{{ project.id }}/redeem" class="mt-2 space-y-2" hx-confirm="确认该实体物品已经兑现？确认后附属账户全部资金解除冻结。">
+      <summary class="cursor-pointer text-xs font-semibold text-emerald-900">标记为已兑现</summary>
+      <p class="mt-2 text-xs text-emerald-800">确认后冻结金额会全部解锁回可用余额，实际购买请另外记支出。</p>
+      <form method="post" action="/savings/{{ project.id }}/redeem" class="mt-2 space-y-2" hx-confirm="确认已兑现？冻结金额将全部解锁。">
         <div>
           <label class="mb-1 block text-xs font-medium">兑现说明（可选）</label>
           <input name="note" maxlength="1000" placeholder="例如：已购买相机" class="w-full rounded border px-2 py-1.5 text-sm">
         </div>
-        <label class="flex items-start gap-2 text-xs text-emerald-900"><input type="checkbox" name="confirm_redeem" value="true" required class="mt-0.5"><span>我确认项目已兑现，并了解全部资金将解除冻结。</span></label>
-        <button class="rounded bg-emerald-700 px-3 py-1.5 text-sm font-semibold text-white">确认已兑现</button>
+        <label class="flex items-start gap-2 text-xs text-emerald-900"><input type="checkbox" name="confirm_redeem" value="true" required class="mt-0.5"><span>确认已兑现并解锁冻结金额</span></label>
+        <button class="rounded bg-emerald-700 px-3 py-1.5 text-sm font-semibold text-white">确认兑现</button>
       </form>
     </details>
     {% endif %}
 
     {% if !project.realized || project.kind == "fund" %}
     <details class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3">
-      <summary class="cursor-pointer text-xs font-semibold text-red-800">特殊情况转出</summary>
-      <p class="mt-2 text-xs text-red-800">只有确实需要动用攒钱款时才使用。这里只解除该附属账户内部的冻结节余，不产生外部转账。</p>
-      <form method="post" action="/savings/{{ project.id }}/withdraw" class="mt-2 space-y-2" hx-confirm="确认这是特殊情况下的攒钱转出？该操作会减少冻结的攒钱金额。">
+      <summary class="cursor-pointer text-xs font-semibold text-red-800">临时取回</summary>
+      <p class="mt-2 text-xs text-red-800">把已冻结的钱退回绑定账户可用余额，不产生转账。</p>
+      <form method="post" action="/savings/{{ project.id }}/withdraw" class="mt-2 space-y-2" hx-confirm="确认取回这部分攒钱金额？">
         <div>
-          <label class="mb-1 block text-xs font-medium">解除冻结金额</label>
+          <label class="mb-1 block text-xs font-medium">取回金额</label>
           <input name="amount" type="number" min="0.01" step="0.01" required class="w-full rounded border px-2 py-1.5 text-sm font-mono">
         </div>
         <div>
-          <label class="mb-1 block text-xs font-medium">特殊原因</label>
-          <input name="reason" required minlength="2" maxlength="200" placeholder="例如：医疗支出、紧急维修" class="w-full rounded border px-2 py-1.5 text-sm">
+          <label class="mb-1 block text-xs font-medium">原因</label>
+          <input name="reason" required minlength="2" maxlength="200" placeholder="例如：看病、修东西" class="w-full rounded border px-2 py-1.5 text-sm">
         </div>
-        <label class="flex items-start gap-2 text-xs text-red-900"><input type="checkbox" name="confirm_withdrawal" value="true" required class="mt-0.5"><span>我确认这是特殊情况，并了解该操作会减少攒钱余额。</span></label>
-        <button class="rounded bg-red-700 px-3 py-1.5 text-sm font-semibold text-white">特殊转出</button>
+        <label class="flex items-start gap-2 text-xs text-red-900"><input type="checkbox" name="confirm_withdrawal" value="true" required class="mt-0.5"><span>确认临时取回并减少本项目余额</span></label>
+        <button class="rounded bg-red-700 px-3 py-1.5 text-sm font-semibold text-white">确认取回</button>
       </form>
     </details>
     {% endif %}

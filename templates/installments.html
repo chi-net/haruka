@@ -1,11 +1,11 @@
 {% extends "base.html" %}
-{% block title %}{{ page_heading }} - hHruka{% endblock %}
+{% block title %}{{ page_heading }} - Haruka{% endblock %}
 {% block content %}
 <div class="mb-5">
   <div class="flex items-start justify-between gap-3"><div><h1 class="text-xl font-bold">{{ page_heading }}</h1>
   </div>{% if advanced_search %}<a href="/installments" class="text-sm text-blue-600 hover:underline">返回分期</a>{% endif %}</div>
 </div>
-<aside class="bg-amber-50 border border-amber-300 rounded p-4 mb-4">已有退款、尚未删除的分期共 {{ returned_count }} 个（包含部分退款、已核对和已还清的历史计划，不受当前筛选或分页影响）。<a href="/installments/search?status=returned" class="text-blue-600 underline">查看待清理退款分期</a> · <a href="/installments/search?status=deleted" class="text-blue-600 underline">查看已删除历史</a></aside>
+<aside class="bg-amber-50 border border-amber-300 rounded p-4 mb-4 text-sm">有 {{ returned_count }} 个分期发生过退款且未删除。<a href="/installments/search?status=returned" class="text-blue-600 underline">查看退款分期</a> · <a href="/installments/search?status=deleted" class="text-blue-600 underline">查看已删除记录</a></aside>
 
 <form method="get" action="{{ search_action }}" class="bg-white rounded-lg border border-gray-200 p-4 mb-4">
   <div class="flex flex-wrap items-end gap-3">
@@ -25,9 +25,7 @@
 
 <section class="bg-white rounded-lg border border-gray-200 p-4 mb-4" aria-labelledby="annual-heading">
   <h2 id="annual-heading" class="font-medium">{{ current_year }} 年还款安排</h2>
-  <p class="text-xs text-gray-500 mt-1">按当前筛选全部 {{ filtered_count }} 个计划、不受分页影响，按还款日所属自然年统计全年月供（含本金、利息、手续费）；逾期保留原年，提前还款不改归属年份，各原币分别展示不相加。</p>
-  <p class="text-xs text-gray-500 mt-1">仅为年度还款安排展示，不计入统计支出，不改变余额、流水或分期计划。</p>
-  <p class="text-xs text-gray-500 mt-1">已删除或全额退款终止的未还期次不计入；待核对计划仅计入已还历史，暂不估算未还金额，不代表没有欠款。</p>
+  <p class="text-xs text-gray-500 mt-1">按当前筛选的 {{ filtered_count }} 个计划汇总全年应付月供（含本金、利息和手续费），按各币种分开显示；已删除或全额退款的未还期次不计入。</p>
   {% if annual_summary.is_empty() %}
   <p class="text-sm text-gray-500 mt-3">当前筛选没有分期计划。</p>
   {% else %}

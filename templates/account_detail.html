@@ -28,7 +28,7 @@
     </button>
     {% endif %}
     {% if !credit_summary.is_empty() %}<div class="rounded-lg border border-gray-200 p-3"><div class="text-xs text-gray-500">授信设置</div><div class="mt-1">{{ credit_summary }}</div></div>{% endif %}
-    <div class="rounded-lg border border-gray-200 p-3"><div class="text-xs text-gray-500">默认转出费率</div><div class="mt-1 font-mono">{{ transfer_fee_rate }}%</div><p class="mt-1 text-xs text-gray-500">仅作手动转账默认值，每笔可覆盖（含 0）；费用在本金之外扣除并单独计为支出，历史及自动定投、分期、短信转账不补收。</p></div>
+    <div class="rounded-lg border border-gray-200 p-3"><div class="text-xs text-gray-500">默认转出费率</div><div class="mt-1 font-mono">{{ transfer_fee_rate }}%</div><p class="mt-1 text-xs text-gray-500">手动转账默认费率，每笔可单独修改。</p></div>
     <div class="rounded-lg border border-gray-200 p-3"><div class="text-xs text-gray-500">备注</div><div class="mt-1 break-words">{% if note.is_empty() %}—{% else %}{{ note }}{% endif %}</div></div>
   </div>
 </section>
@@ -49,7 +49,7 @@
 {% when Some with (service) %}
 <section data-account-credit-summary class="bg-white rounded-lg border {% if service.danger %}border-red-400{% else %}border-gray-200{% endif %} p-4 mb-5">
   <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-    <div><h2 class="font-medium">账单应还与已还估算</h2><p class="text-xs text-gray-500 mt-0.5">{% if !service.billing_cutoff_label.is_empty() %}{{ service.billing_cutoff_label }} · {% endif %}实际金额与日期以金融机构账单为准。</p></div>
+    <div><h2 class="font-medium">账单应还与已还估算</h2><p class="text-xs text-gray-500 mt-0.5">{% if !service.billing_cutoff_label.is_empty() %}{{ service.billing_cutoff_label }} · {% endif %}仅供参考，以银行或平台账单为准。</p></div>
     <a href="/repayments/new?account_id={{ id }}" class="text-sm text-blue-600 hover:underline">去还款</a>
   </div>
   <dl class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
@@ -90,8 +90,8 @@
     </div>
     {% endif %}
   </div>
-  {% if service.has_adjustments %}<p class="mt-2 text-xs font-medium text-amber-900">存在初始余额或余额校准，无法准确还原账单归属，请核对实际账单。</p>{% endif %}
-  {% if service.has_future_entries %}<p class="mt-1 text-xs font-medium text-amber-900">未来记录未计入还款估算，但仍计入余额与额度，两者可能不同。</p>{% endif %}
+  {% if service.has_adjustments %}<p class="mt-2 text-xs text-amber-800">做过余额校准，请以实际账单为准。</p>{% endif %}
+  {% if service.has_future_entries %}<p class="mt-1 text-xs text-amber-800">含未来日期记录，未计入本期估算。</p>{% endif %}
 </section>
 {% when None %}
 {% endmatch %}

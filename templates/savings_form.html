@@ -19,33 +19,32 @@
       <option value="item" {% if kind == "item" %}selected{% endif %}>实体物品</option>
       <option value="fund" {% if kind == "fund" %}selected{% endif %}>资金目标</option>
     </select>
-    <p class="mt-1 text-xs text-gray-500">实体物品填写预计购买金额，兑现时再填写实际消费；资金目标达到目标金额后自动标记为已达成。</p>
+    <p class="mt-1 text-xs text-gray-500">实体物品攒够后可手动兑现解锁；资金目标达到后会自动标记为已达成。</p>
   </div>
   <div id="savings-target-field">
     <label class="mb-1 block text-sm text-gray-600">目标金额</label>
     <input name="target_amount" type="number" min="0.01" step="0.01" required value="{{ target_amount }}" class="w-full rounded border px-3 py-2 text-sm font-mono">
-    <p class="mt-1 text-xs text-gray-500">所有攒钱项目都必须填写目标金额，与附属账户余额相互独立；资金目标达到后自动停止自动转入并标记为已达成。</p>
   </div>
   {% if edit %}
   <div>
-    <label class="mb-1 block text-sm text-gray-600">攒钱账户</label>
+    <label class="mb-1 block text-sm text-gray-600">绑定账户</label>
     <select name="account_id" required class="w-full rounded border bg-white px-3 py-2 text-sm">
       {% for account in savings_accounts %}<option value="{{ account.id }}" {% if account.id == account_id %}selected{% endif %}>{{ account.name }} · {{ account.currency }}</option>{% endfor %}
     </select>
     {% if has_saved %}
-    <p class="mt-1 text-xs text-gray-500">当前账户：{{ account_name }}（本项目已冻结 {{ saved_balance }}）。切换为其他同币种普通账户后，系统会自动生成一笔转账，把已冻结资金转入新账户继续冻结。</p>
+    <p class="mt-1 text-xs text-gray-500">当前在「{{ account_name }}」冻结了 {{ saved_balance }}。切换同币种账户时，会自动把冻结的钱转到新账户继续冻结。</p>
     {% else %}
-    <p class="mt-1 text-xs text-gray-500">支持切换为其他同币种普通账户；后续已有冻结金额时切换会自动将冻结资金转入新账户。</p>
+    <p class="mt-1 text-xs text-gray-500">可切换到其他同币种普通账户。</p>
     {% endif %}
   </div>
   {% else %}
   <div>
-    <label class="mb-1 block text-sm text-gray-600">攒钱账户</label>
+    <label class="mb-1 block text-sm text-gray-600">绑定账户</label>
     <select name="account_id" required class="w-full rounded border bg-white px-3 py-2 text-sm">
       <option value="">请选择普通账户</option>
       {% for account in savings_accounts %}<option value="{{ account.id }}">{{ account.name }} · {{ account.currency }}</option>{% endfor %}
     </select>
-    <p class="mt-1 text-xs text-gray-500">只支持支付、银行、储值卡或其他普通账户；账户设为攒钱账户后将不能直接支出。</p>
+    <p class="mt-1 text-xs text-gray-500">仅支持普通账户，存入本项目的金额会从该账户可用余额中冻结。</p>
   </div>
   {% endif %}
   <div>
@@ -58,14 +57,14 @@
       <input data-utc-picker data-utc-value="{{ end_at }}" type="datetime-local" class="w-full rounded border px-3 py-2 text-sm">
       <input data-utc-target type="hidden" name="end_at" value="{{ end_at }}">
     </div>
-    <p class="mt-1 text-xs text-gray-500">仅作为计划截止时间展示，不会自动扣款或改变冻结金额。</p>
+    <p class="mt-1 text-xs text-gray-500">仅作提醒日期展示，不会自动扣款。</p>
   </div>
 
 
   <section class="rounded-lg border border-blue-200 bg-blue-50 p-4">
     <label class="flex items-start gap-2 text-sm font-medium text-blue-900">
       <input id="savings-auto-toggle" type="checkbox" name="auto_enabled" value="true" {% if auto_enabled %}checked{% endif %} class="mt-1">
-      <span>自动定期划入<span class="mt-0.5 block text-xs font-normal text-blue-700">到期后会在打开仪表板或攒钱页时，从附属账户未冻结余额内部划入；余额不足则保留待执行。</span></span>
+      <span>到期自动存入<span class="mt-0.5 block text-xs font-normal text-blue-700">打开仪表板或攒钱页时，自动从绑定账户的可用余额中冻结对应金额。</span></span>
     </label>
     <div id="savings-auto-fields" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>

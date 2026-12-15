@@ -2,78 +2,167 @@
 {% block title %}信用账户还款 - Haruka{% endblock %}
 {% block content %}
 <div class="max-w-2xl space-y-5" hx-boost="false">
-  <h1 class="text-xl font-bold">信用账户还款</h1>
-  <form method="get" action="/repayments/new" class="space-y-2">
-    <label>信用账户 <select name="account_id" required class="border rounded px-3 py-2">
-      {% for account in accounts %}<option value="{{ account.id }}" {% if account.id == selected_id %}selected{% endif %}>{{ account.name }}</option>{% endfor %}
-    </select></label>
-    <button class="border rounded px-3 py-2" type="submit">查看欠款与计划</button>
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <h1 class="text-xl font-bold">信用账户还款</h1>
+    <a href="/bills/new" class="text-sm text-blue-600 hover:underline">返回记一笔</a>
+  </div>
+  <form method="get" action="/repayments/new" class="flex flex-wrap items-end gap-2 rounded-xl border border-gray-200 bg-white p-4">
+    <div class="min-w-0 flex-1">
+      <label for="repayment-account-select" class="mb-1 block text-xs text-gray-500">选择信用账户</label>
+      <select id="repayment-account-select" name="account_id" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">
+        {% for account in accounts %}<option value="{{ account.id }}" {% if account.id == selected_id %}selected{% endif %}>{{ account.name }}</option>{% endfor %}
+      </select>
+    </div>
+    <button class="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm hover:bg-gray-50" type="submit">切换账户</button>
   </form>
   {% if selected_id != 0 %}
-  <div class="rounded border bg-gray-50 p-3 text-sm space-y-1">
-    <p>当前欠款：<strong>{{ currency }} {{ actual_debt_amount }}</strong>{% if has_overpayment %} · <span class="text-green-700">当前溢缴款 {{ currency }} {{ overpayment_amount }}</span>{% endif %}</p>
-    <p>已出账应还：<strong>{{ currency }} {{ due_total_amount }}</strong>（普通消费 {{ currency }} {{ due_ordinary_amount }} · 分期 {{ currency }} {{ due_installment_amount }}{% if has_due_paid %}；原应还 {{ currency }} {{ due_billed_amount }} · 已还 {{ currency }} {{ due_paid_amount }}{% endif %}）{% if due_total_amount == "0.00" && !settled_due_date.is_empty() %}（本期 {{ settled_due_date }} 账单已还清，应还 {{ currency }} {{ settled_billed_amount }} / 已还 {{ currency }} {{ settled_paid_amount }}）{% endif %}</p>
-    <p>未出账总额：<strong>{{ currency }} {{ unbilled_total_amount }}</strong>（普通消费 {{ currency }} {{ unbilled_ordinary_amount }} · 待出账分期 {{ currency }} {{ unbilled_installment_amount }}{% if has_unbilled_paid %}；已还 {{ currency }} {{ unbilled_paid_amount }}{% endif %}） · 普通欠款：<strong>{{ currency }} {{ ordinary_amount }}</strong>（不含分期本金）</p>
-    {% if !allow_overpayment %}<p class="text-xs text-gray-600">信贷服务不支持溢缴款，本次自定义还款上限为 <strong>{{ currency }} {{ max_custom_amount }}</strong>。</p>{% endif %}
+  <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+    <div class="rounded-xl border border-gray-200 bg-white p-3.5">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs text-gray-500">已出账应还</span>
+        {% if due_total_amount == "0.00" && !settled_due_date.is_empty() %}
+        <span class="rounded-full bg-green-50 px-2 py-0.5 text-[11px] font-medium text-green-700">已还清</span>
+        {% endif %}
+      </div>
+      <p class="mt-1 font-mono text-lg font-semibold {% if due_total_amount != "0.00" %}text-gray-900{% else %}text-gray-500{% endif %}">{{ currency }} {{ due_total_amount }}</p>
+      {% if due_total_amount == "0.00" && !settled_due_date.is_empty() %}
+      <p class="mt-1 text-xs text-gray-500">{{ settled_due_date }} 已还 {{ currency }} {{ settled_paid_amount }}</p>
+      {% else %}
+      <p class="mt-1 text-xs text-gray-500">普通 {{ due_ordinary_amount }} · 分期 {{ due_installment_amount }}{% if has_due_paid %}（原 {{ due_billed_amount }}，已还 {{ due_paid_amount }}）{% endif %}</p>
+      {% endif %}
+    </div>
+    <div class="rounded-xl border border-gray-200 bg-white p-3.5">
+      <span class="text-xs text-gray-500">未出账</span>
+      <p class="mt-1 font-mono text-lg font-semibold {% if unbilled_total_amount != "0.00" %}text-gray-900{% else %}text-gray-500{% endif %}">{{ currency }} {{ unbilled_total_amount }}</p>
+      <p class="mt-1 text-xs text-gray-500">普通 {{ unbilled_ordinary_amount }} · 分期 {{ unbilled_installment_amount }}{% if has_unbilled_paid %}（已还 {{ unbilled_paid_amount }}）{% endif %}</p>
+    </div>
+    <div class="rounded-xl border border-gray-200 bg-white p-3.5">
+      {% if has_overpayment && actual_debt_amount == "0.00" %}
+      <span class="text-xs text-gray-500">当前溢缴款</span>
+      <p class="mt-1 font-mono text-lg font-semibold text-green-700">{{ currency }} {{ overpayment_amount }}</p>
+      <p class="mt-1 text-xs text-gray-500">普通欠款 {{ ordinary_amount }}</p>
+      {% else %}
+      <span class="text-xs text-gray-500">当前欠款</span>
+      <p class="mt-1 font-mono text-lg font-semibold {% if actual_debt_amount != "0.00" %}text-gray-900{% else %}text-gray-500{% endif %}">{{ currency }} {{ actual_debt_amount }}</p>
+      <p class="mt-1 text-xs text-gray-500">普通欠款 {{ ordinary_amount }}{% if !allow_overpayment %} · 最多可还 {{ max_custom_amount }}{% else if has_overpayment %} · 溢缴款 {{ overpayment_amount }}{% endif %}</p>
+      {% endif %}
+    </div>
   </div>
   {% if sources.is_empty() %}
-  <p role="alert">暂无同币种非信用还款账户，请先<a href="/accounts/new" class="text-blue-600">创建账户</a>。</p>
+  <p role="alert" class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">没有同币种的非信用扣款账户，请先<a href="/accounts/new" class="text-blue-700 underline">创建账户</a>。</p>
   {% else %}
-  <section class="border rounded bg-white p-4 space-y-3">
-    <p class="text-xs text-gray-500">直接填写本期账单还款额即可；系统会按账单日自动结清本期已出账的分期，无需逐项选择。未出账消费和未来分期仍会保留。</p>
+  <section class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5 space-y-4">
+    <div>
+      <h2 class="text-base font-semibold">普通 / 账单还款</h2>
+      <p class="mt-1 text-xs text-gray-500">按账单金额填写即可，会自动结清本期已出账分期。仅记账，不会实际扣款。</p>
+    </div>
     <form method="post" action="/repayments" class="space-y-3">
       <input type="hidden" name="mode" value="custom"><input type="hidden" name="to_account_id" value="{{ selected_id }}">
       <input type="hidden" name="redirect_to" value="/bills/new">
-      <label class="block">还款来源 <select name="from_account_id" required class="border rounded px-3 py-2">{% for source in sources %}<option value="{{ source.id }}">{{ source.name }}</option>{% endfor %}</select></label>
-      <label class="block">还款金额 <input type="number" name="amount" min="0.01" step="0.01" required class="border rounded px-3 py-2"></label>
-      <label class="block">还款时间 <input type="datetime-local" name="happened_at" value="{{ happened_at }}" required class="border rounded px-3 py-2"></label>
-      <label class="block">备注 <input name="note" class="border rounded px-3 py-2"></label>
-      <button type="submit" class="bg-blue-600 text-white rounded px-4 py-2">还款</button>
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label for="native-repayment-from" class="mb-1 block text-xs text-gray-500">扣款账户</label>
+          <select id="native-repayment-from" name="from_account_id" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for source in sources %}<option value="{{ source.id }}">{{ source.name }}</option>{% endfor %}</select>
+        </div>
+        <div>
+          <label for="native-repayment-amount" class="mb-1 block text-xs text-gray-500">还款金额（{{ currency }}）</label>
+          <input id="native-repayment-amount" type="number" name="amount" min="0.01" step="0.01" required placeholder="{% if due_total_amount != "0.00" %}{{ due_total_amount }}{% else %}输入金额{% endif %}" class="w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm">
+          {% if due_total_amount != "0.00" || (!allow_overpayment && max_custom_amount != "0.00") || (allow_overpayment && actual_debt_amount != "0.00") %}
+          <div class="mt-1.5 flex flex-wrap gap-1.5">
+            {% if due_total_amount != "0.00" %}
+            <button type="button" data-fill-native-amount="{{ due_total_amount }}" class="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs text-blue-700 hover:bg-blue-100">填已出账 {{ due_total_amount }}</button>
+            {% endif %}
+            {% if !allow_overpayment && max_custom_amount != "0.00" && max_custom_amount != due_total_amount %}
+            <button type="button" data-fill-native-amount="{{ max_custom_amount }}" class="rounded border border-gray-200 bg-gray-50 px-2 py-0.5 text-xs text-gray-700 hover:bg-gray-100">填可还上限 {{ max_custom_amount }}</button>
+            {% else if allow_overpayment && actual_debt_amount != "0.00" && actual_debt_amount != due_total_amount %}
+            <button type="button" data-fill-native-amount="{{ actual_debt_amount }}" class="rounded border border-gray-200 bg-gray-50 px-2 py-0.5 text-xs text-gray-700 hover:bg-gray-100">填当前欠款 {{ actual_debt_amount }}</button>
+            {% endif %}
+          </div>
+          {% endif %}
+        </div>
+        <div>
+          <label for="native-repayment-time" class="mb-1 block text-xs text-gray-500">还款时间（UTC）</label>
+          <input id="native-repayment-time" type="datetime-local" name="happened_at" value="{{ happened_at }}" required class="min-w-0 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
+        </div>
+        <div>
+          <label for="native-repayment-note" class="mb-1 block text-xs text-gray-500">备注（可选）</label>
+          <input id="native-repayment-note" name="note" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
+        </div>
+      </div>
+      <div class="pt-1">
+        <button type="submit" class="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700">确认还款</button>
+      </div>
     </form>
   </section>
-  <section class="border rounded bg-white p-4 space-y-3">
-    <h2 class="font-semibold">最低还款后，我们将剩余普通欠款转分期</h2>
-    <form method="post" action="/repayments" class="space-y-3">
-      <input type="hidden" name="mode" value="minimum"><input type="hidden" name="to_account_id" value="{{ selected_id }}">
-      <input type="hidden" name="ordinary_cents" value="{{ ordinary_cents }}"><input type="hidden" name="redirect_to" value="/installments">
-      <label class="block">还款来源 <select name="from_account_id" required class="border rounded px-3 py-2">{% for source in sources %}<option value="{{ source.id }}">{{ source.name }}</option>{% endfor %}</select></label>
-      <label class="block">机构最低还款额 <input type="number" name="amount" min="0.01" max="{{ ordinary_amount }}" step="0.01" required class="border rounded px-3 py-2"></label>
-      <label class="block">还款时间（UTC）<input type="datetime-local" name="happened_at" value="{{ happened_at }}" required class="border rounded px-3 py-2"></label>
-      <label class="block">期限 <select name="installment_term" required class="border rounded px-3 py-2"><option value="">请选择机构实际期限</option><option value="3">3 期</option><option value="6">6 期</option><option value="9">9 期</option><option value="12">12 期</option><option value="24">24 期</option><option value="36">3 年（36 期）</option><option value="60">5 年（60 期）</option><option value="120">10 年（120 期）</option><option value="180">15 年（180 期）</option><option value="240">20 年（240 期）</option><option value="360">30 年（360 期）</option></select></label>
-      <label class="block">计息方式 <select name="installment_method" required class="border rounded px-3 py-2"><option value="equal_payment">等额本息</option><option value="equal_principal">等额本金</option><option value="flat">平息</option></select></label>
-      <label class="block">机构实际年利率（%）<input type="number" name="installment_annual_rate" min="0" max="100" step="0.01" placeholder="按机构实际填写，可填 0" required class="border rounded px-3 py-2"></label>
-      <label class="block">机构实际总手续费 <input type="number" name="installment_fee" min="0" step="0.01" placeholder="按机构实际填写，可填 0" required class="border rounded px-3 py-2"></label>
-      <label class="block">首期还款日 <input type="date" name="installment_first_due_date" value="{{ first_due_date }}" required class="border rounded px-3 py-2"></label>
-      <label class="block">备注 <input name="note" class="border rounded px-3 py-2"></label>
-      <button type="submit" class="bg-blue-600 text-white rounded px-4 py-2">记录最低还款并创建剩余分期</button>
-    </form>
-  </section>
+  <details class="rounded-xl border border-gray-200 bg-white">
+    <summary class="cursor-pointer px-4 py-3 text-sm font-semibold text-gray-800">最低还款（剩余普通欠款转分期）</summary>
+    <div class="border-t border-gray-100 p-4 sm:p-5 space-y-3">
+      <p class="text-xs text-gray-500">按账单填写最低还款额、期数、利率和手续费，剩余普通欠款会自动生成分期。</p>
+      <form method="post" action="/repayments" class="space-y-3">
+        <input type="hidden" name="mode" value="minimum"><input type="hidden" name="to_account_id" value="{{ selected_id }}">
+        <input type="hidden" name="ordinary_cents" value="{{ ordinary_cents }}"><input type="hidden" name="redirect_to" value="/installments">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div><label class="mb-1 block text-xs text-gray-500">扣款账户</label><select name="from_account_id" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for source in sources %}<option value="{{ source.id }}">{{ source.name }}</option>{% endfor %}</select></div>
+          <div><label class="mb-1 block text-xs text-gray-500">最低还款额（{{ currency }}）</label><input type="number" name="amount" min="0.01" max="{{ ordinary_amount }}" step="0.01" required class="w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm"></div>
+          <div><label class="mb-1 block text-xs text-gray-500">还款时间（UTC）</label><input type="datetime-local" name="happened_at" value="{{ happened_at }}" required class="min-w-0 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"></div>
+          <div><label class="mb-1 block text-xs text-gray-500">期数</label><select name="installment_term" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"><option value="">请选择期数</option><option value="3">3 期</option><option value="6">6 期</option><option value="9">9 期</option><option value="12">12 期</option><option value="24">24 期</option><option value="36">3 年（36 期）</option><option value="60">5 年（60 期）</option><option value="120">10 年（120 期）</option><option value="180">15 年（180 期）</option><option value="240">20 年（240 期）</option><option value="360">30 年（360 期）</option></select></div>
+          <div><label class="mb-1 block text-xs text-gray-500">还款方式</label><select name="installment_method" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"><option value="equal_payment">等额本息</option><option value="equal_principal">等额本金</option><option value="flat">等本等息</option></select></div>
+          <div><label class="mb-1 block text-xs text-gray-500">年利率（%）</label><input type="number" name="installment_annual_rate" min="0" max="100" step="0.01" placeholder="无利息填 0" required class="w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm"></div>
+          <div><label class="mb-1 block text-xs text-gray-500">总手续费（{{ currency }}）</label><input type="number" name="installment_fee" min="0" step="0.01" placeholder="无手续费填 0" required class="w-full rounded-lg border border-gray-300 px-3 py-2 font-mono text-sm"></div>
+          <div><label class="mb-1 block text-xs text-gray-500">首期还款日</label><input type="date" name="installment_first_due_date" value="{{ first_due_date }}" required class="min-w-0 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"></div>
+          <div class="sm:col-span-2"><label class="mb-1 block text-xs text-gray-500">备注（可选）</label><input name="note" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"></div>
+        </div>
+        <button type="submit" class="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">确认最低还款并转分期</button>
+      </form>
+    </div>
+  </details>
   {% endif %}
   <section class="space-y-3">
-    <h2 class="font-semibold">分期还款</h2>
+    <h2 class="text-base font-semibold">提前结清分期</h2>
     {% for plan in plans %}
-    <article class="border rounded bg-white p-4 space-y-3">
-      <h3><a href="/installments/{{ plan.id }}" class="text-blue-600">{{ plan.title }}</a></h3>
-      {% if plan.state == "refunded" %}<p></p>
-      {% else if plan.state == "needs_review" %}<p></p>
+    <article class="rounded-xl border border-gray-200 bg-white p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="font-medium"><a href="/installments/{{ plan.id }}" class="text-blue-600 hover:underline">{{ plan.title }}</a></h3>
+        {% if plan.state == "refunded" %}
+        <span class="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">已全额退款</span>
+        {% else if plan.state == "needs_review" %}
+        <span class="rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-800">待核对</span>
+        {% endif %}
+      </div>
+      {% if plan.state == "refunded" %}
+      <p class="text-sm text-gray-500">原消费已全额退款，无需继续还款。</p>
+      {% else if plan.state == "needs_review" %}
+      <p class="text-sm text-amber-700">原消费退款有变动，请先到分期详情核对剩余期次。</p>
       {% else %}
         {% if let Some(item_id) = plan.next_item_id %}
-        <p>本期 {{ currency }} {{ plan.next_amount }}；全部未还 {{ currency }} {{ plan.remaining_amount }}（含预计的计划利息和手续费）。</p>
+        <p class="text-sm text-gray-700">下期 <span class="font-mono font-medium">{{ currency }} {{ plan.next_amount }}</span> · 全部未还 <span class="font-mono font-medium">{{ currency }} {{ plan.remaining_amount }}</span>（含利息和手续费）</p>
         {% if !sources.is_empty() %}
-        <form method="post" action="/repayments" class="space-y-3">
+        <form method="post" action="/repayments" class="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
           <input type="hidden" name="to_account_id" value="{{ selected_id }}"><input type="hidden" name="plan_id" value="{{ plan.id }}">
           <input type="hidden" name="item_id" value="{{ item_id }}"><input type="hidden" name="remaining_cents" value="{{ plan.remaining_cents }}"><input type="hidden" name="redirect_to" value="/installments">
-          <label class="block">还款来源 <select name="from_account_id" required class="border rounded px-3 py-2">{% for source in sources %}<option value="{{ source.id }}">{{ source.name }}</option>{% endfor %}</select></label>
-          <label class="block">还款时间<input type="datetime-local" name="happened_at" value="{{ happened_at }}" required class="border rounded px-3 py-2"></label>
-          <button type="submit" name="mode" value="installment_all" class="border rounded px-4 py-2">全部结清</button>
+          <div><label class="mb-1 block text-xs text-gray-500">扣款账户</label><select name="from_account_id" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for source in sources %}<option value="{{ source.id }}">{{ source.name }}</option>{% endfor %}</select></div>
+          <div><label class="mb-1 block text-xs text-gray-500">还款时间（UTC）</label><input type="datetime-local" name="happened_at" value="{{ happened_at }}" required class="min-w-0 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"></div>
+          <div><button type="submit" name="mode" value="installment_all" class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">一次性结清</button></div>
         </form>
         {% endif %}
-        {% else %}<p>全部期次已还清。</p>{% endif %}
+        {% else %}<p class="text-sm text-gray-500">全部期次已还清。</p>{% endif %}
       {% endif %}
     </article>
     {% endfor %}
-    {% if plans.is_empty() %}<p class="text-gray-500">暂无分期计划。</p>{% endif %}
+    {% if plans.is_empty() %}<p class="text-sm text-gray-500">暂无分期计划。</p>{% endif %}
   </section>
-  {% else %}<p>暂无信用账户，请先创建信用卡或信贷服务账户。</p>{% endif %}
+  {% else %}<p class="text-sm text-gray-500">暂无信用账户，请先创建信用卡或信贷服务账户。</p>{% endif %}
 </div>
+<script>
+(() => {
+  const input = document.getElementById('native-repayment-amount');
+  if (!input) return;
+  document.querySelectorAll('[data-fill-native-amount]').forEach(button => {
+    button.addEventListener('click', () => {
+      input.value = button.dataset.fillNativeAmount || '';
+      input.focus();
+    });
+  });
+})();
+</script>
 {% endblock %}

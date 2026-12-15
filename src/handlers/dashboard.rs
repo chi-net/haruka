@@ -258,6 +258,7 @@ pub(crate) struct CreditDueSummary {
 }
 
 pub(crate) struct CreditAccountSummary {
+    pub id: i64,
     pub name: String,
     pub kind: String,
     pub billing_cutoff_label: String,
@@ -424,6 +425,7 @@ pub(crate) fn build_credit_account_summary(
         .map(BillingCutoff::summary_label)
         .unwrap_or_default();
     Ok(CreditAccountSummary {
+        id: account.id,
         name,
         kind: account_kind_label(&account.kind).into(),
         billing_cutoff_label,
