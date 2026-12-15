@@ -593,6 +593,9 @@ pub async fn show(
             .any(|plan| plan.account_id == account.id);
         let need_card = balance != 0 && !(account.kind == "credit_card" && limit == 0);
         if !need_card && !has_unpaid_plan {
+            if balance != 0 {
+                statements.insert(account.id, (limit, None));
+            }
             continue;
         }
         let statement =

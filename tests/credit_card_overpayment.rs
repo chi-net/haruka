@@ -231,6 +231,16 @@ async fn zero_limit_credit_card_spends_overpayment_but_not_beyond() {
     assert_eq!(repayment.status(), StatusCode::SEE_OTHER);
     assert_eq!(app.balance_cents(card).await, "5063");
 
+    // 回归：0 授信且无分期、仅有正余额的信用卡在仪表板渲染不得触发 500。
+    let dashboard = app
+        .client
+        .get(format!("{}/dashboard", app.url))
+        .header(header::COOKIE, &app.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dashboard.status(), StatusCode::OK);
+
     // 溢缴款范围内的支出必须成功（用户回归场景：余额 50.63，支出 30.34）。
     let first = app.bill(card, "30.34").await;
     assert_eq!(first.status(), StatusCode::OK);
@@ -278,6 +288,16 @@ async fn zero_limit_credit_card_accepts_repayment_overpayment_on_zero_balance() 
         .await;
     assert_eq!(repayment.status(), StatusCode::SEE_OTHER);
     assert_eq!(app.balance_cents(card).await, "5063");
+
+    // 回归：0 授信且无分期、仅有正余额的信用卡在仪表板渲染不得触发 500。
+    let dashboard = app
+        .client
+        .get(format!("{}/dashboard", app.url))
+        .header(header::COOKIE, &app.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dashboard.status(), StatusCode::OK);
 
     app.stop().await;
 }
