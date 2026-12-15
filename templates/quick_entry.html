@@ -534,8 +534,8 @@
       options = payload;
       const parts = [
         `当前欠款 ${payload.actual_debt_amount} ${payload.currency}`,
-        `已出账应还 ${payload.due_total_amount} ${payload.currency}` + (payload.due_paid_cents !== '0' ? `（原应还 ${payload.due_billed_amount} / 已还 ${payload.due_paid_amount}）` : ''),
-        `未出账 ${payload.unbilled_total_amount} ${payload.currency}` + (payload.unbilled_paid_cents !== '0' ? `（已还 ${payload.unbilled_paid_amount}）` : ''),
+        `已出账应还 ${payload.due_total_amount} ${payload.currency}（普通 ${payload.due_ordinary_amount} + 分期 ${payload.due_installment_amount}` + (payload.due_paid_cents !== '0' ? `；原应还 ${payload.due_billed_amount} / 已还 ${payload.due_paid_amount}` : '') + '）',
+        `未出账 ${payload.unbilled_total_amount} ${payload.currency}（普通 ${payload.unbilled_ordinary_amount} + 待出账分期 ${payload.unbilled_installment_amount}` + (payload.unbilled_paid_cents !== '0' ? `；已还 ${payload.unbilled_paid_amount}` : '') + '）',
         `普通欠款 ${payload.ordinary_amount} ${payload.currency}`
       ];
       if (payload.due_total_cents === '0' && payload.settled_due_date) {

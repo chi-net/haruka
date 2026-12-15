@@ -335,9 +335,17 @@ impl Snapshot {
         let due_paid = statement
             .due_paid_total()
             .map_err(|error| bad_request(&error))?;
+        let due_ordinary = statement
+            .due_ordinary_total()
+            .map_err(|error| bad_request(&error))?;
+        let due_installment = statement
+            .due_installment_total()
+            .map_err(|error| bad_request(&error))?;
         let due_total = statement
             .due_total()
             .map_err(|error| bad_request(&error))?;
+        let unbilled_ordinary = statement.unbilled;
+        let unbilled_installment = statement.unbilled_installment;
         let unbilled_total = statement
             .unbilled_total()
             .map_err(|error| bad_request(&error))?;
@@ -443,8 +451,16 @@ impl Snapshot {
             due_billed_amount: super::fmt_cents(due_billed),
             due_paid_cents: due_paid.to_string(),
             due_paid_amount: super::fmt_cents(due_paid),
+            due_ordinary_cents: due_ordinary.to_string(),
+            due_ordinary_amount: super::fmt_cents(due_ordinary),
+            due_installment_cents: due_installment.to_string(),
+            due_installment_amount: super::fmt_cents(due_installment),
             due_total_cents: due_total.to_string(),
             due_total_amount: super::fmt_cents(due_total),
+            unbilled_ordinary_cents: unbilled_ordinary.to_string(),
+            unbilled_ordinary_amount: super::fmt_cents(unbilled_ordinary),
+            unbilled_installment_cents: unbilled_installment.to_string(),
+            unbilled_installment_amount: super::fmt_cents(unbilled_installment),
             unbilled_total_cents: unbilled_total.to_string(),
             unbilled_total_amount: super::fmt_cents(unbilled_total),
             unbilled_paid_cents: unbilled_paid.to_string(),
@@ -496,8 +512,16 @@ pub struct OptionsResponse {
     due_billed_amount: String,
     due_paid_cents: String,
     due_paid_amount: String,
+    due_ordinary_cents: String,
+    due_ordinary_amount: String,
+    due_installment_cents: String,
+    due_installment_amount: String,
     due_total_cents: String,
     due_total_amount: String,
+    unbilled_ordinary_cents: String,
+    unbilled_ordinary_amount: String,
+    unbilled_installment_cents: String,
+    unbilled_installment_amount: String,
     unbilled_total_cents: String,
     unbilled_total_amount: String,
     unbilled_paid_cents: String,
@@ -822,8 +846,12 @@ struct NewTemplate {
     has_overpayment: bool,
     due_billed_amount: String,
     due_paid_amount: String,
+    due_ordinary_amount: String,
+    due_installment_amount: String,
     due_total_amount: String,
     has_due_paid: bool,
+    unbilled_ordinary_amount: String,
+    unbilled_installment_amount: String,
     unbilled_total_amount: String,
     unbilled_paid_amount: String,
     has_unbilled_paid: bool,
@@ -884,8 +912,12 @@ pub async fn new_form(
         has_overpayment: false,
         due_billed_amount: "0.00".into(),
         due_paid_amount: "0.00".into(),
+        due_ordinary_amount: "0.00".into(),
+        due_installment_amount: "0.00".into(),
         due_total_amount: "0.00".into(),
         has_due_paid: false,
+        unbilled_ordinary_amount: "0.00".into(),
+        unbilled_installment_amount: "0.00".into(),
         unbilled_total_amount: "0.00".into(),
         unbilled_paid_amount: "0.00".into(),
         has_unbilled_paid: false,
@@ -923,8 +955,12 @@ pub async fn new_form(
         page.overpayment_amount = options.overpayment_amount;
         page.due_billed_amount = options.due_billed_amount;
         page.due_paid_amount = options.due_paid_amount;
+        page.due_ordinary_amount = options.due_ordinary_amount;
+        page.due_installment_amount = options.due_installment_amount;
         page.due_total_amount = options.due_total_amount;
         page.has_due_paid = options.due_paid_cents != "0";
+        page.unbilled_ordinary_amount = options.unbilled_ordinary_amount;
+        page.unbilled_installment_amount = options.unbilled_installment_amount;
         page.unbilled_total_amount = options.unbilled_total_amount;
         page.unbilled_paid_amount = options.unbilled_paid_amount;
         page.has_unbilled_paid = options.unbilled_paid_cents != "0";

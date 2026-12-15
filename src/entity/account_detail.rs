@@ -17,6 +17,12 @@ pub struct Model {
     pub billing_day_effective_on: Option<Date>,
     /// 还款日 1..=31；0 表示跟随账单日，非信用类账户也为 0
     pub repayment_day: i32,
+    /// 账单日割接方式："next_cycle" | "current_cycle" | "cutoff_time" | ""（旧库未配置，按账户类型回退）
+    #[sea_orm(default_value = "")]
+    pub billing_cutoff_mode: String,
+    /// 账单日按时刻割接时的本地截止时间（HH:MM），仅 cutoff_time 模式使用
+    #[sea_orm(default_value = "")]
+    pub billing_cutoff_time: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

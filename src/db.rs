@@ -166,6 +166,20 @@ pub async fn init() -> DatabaseConnection {
         "INTEGER NOT NULL DEFAULT 0",
     )
     .await;
+    ensure_column(
+        &db,
+        "account_details",
+        "billing_cutoff_mode",
+        "TEXT NOT NULL DEFAULT ''",
+    )
+    .await;
+    ensure_column(
+        &db,
+        "account_details",
+        "billing_cutoff_time",
+        "TEXT NOT NULL DEFAULT ''",
+    )
+    .await;
     let mut create_balance_adjustments =
         schema.create_table_from_entity(balance_adjustment::Entity);
     db.execute(builder.build(create_balance_adjustments.if_not_exists()))

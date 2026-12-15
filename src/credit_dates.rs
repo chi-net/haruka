@@ -1,6 +1,76 @@
-use chrono::{Datelike, Duration, Months, NaiveDate};
+use std::cmp::Ordering;
+
+use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime};
 
 use crate::entity::account_detail;
+
+/// 账单日当天消费的割接归属规则。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BillingCutoff {
+    /// 账单日当天计入下期（[上月账单日, 本月账单日)）
+    NextCycle,
+    /// 账单日当天计入本期（(上月账单日, 本月账单日]）
+    CurrentCycle,
+    /// 账单日当天按本地时刻割接：早于该时刻计入本期，该时刻及之后计入下期
+    CutoffTime(NaiveTime),
+}
+
+impl BillingCutoff {
+    pub fn parse_form(mode: &str, cutoff_time: &str) -> Result<Self, String> {
+        match mode.trim() {
+            "next_cycle" => Ok(Self::NextCycle),
+            "current_cycle" => Ok(Self::CurrentCycle),
+            "cutoff_time" => {
+                let raw = cutoff_time.trim();
+                let time = NaiveTime::parse_from_str(raw, "%H:%M")
+                    .map_err(|_| "账单日割接时间格式不正确（请使用 HH:MM，例如 17:00）".to_string())?;
+                Ok(Self::CutoffTime(time))
+            }
+            _ => Err("账单日割接方式无效".into()),
+        }
+    }
+
+    /// 存量旧数据（空字符串）按账户类型解析默认规则：
+    /// 信贷服务默认账单日当天计入下期，存量信用卡保留账单日当天计入本期。
+    pub fn legacy_default(account_kind: &str) -> Self {
+        if account_kind == "credit_service" {
+            Self::NextCycle
+        } else {
+            Self::CurrentCycle
+        }
+    }
+
+    pub fn resolve(
+        account_kind: &str,
+        detail: Option<&account_detail::Model>,
+    ) -> Result<Self, String> {
+        match detail {
+            Some(detail) if !detail.billing_cutoff_mode.trim().is_empty() => {
+                Self::parse_form(&detail.billing_cutoff_mode, &detail.billing_cutoff_time)
+            }
+            _ => Ok(Self::legacy_default(account_kind)),
+        }
+    }
+
+    pub fn as_storage(self) -> (&'static str, String) {
+        match self {
+            Self::NextCycle => ("next_cycle", String::new()),
+            Self::CurrentCycle => ("current_cycle", String::new()),
+            Self::CutoffTime(time) => ("cutoff_time", time.format("%H:%M").to_string()),
+        }
+    }
+
+    pub fn summary_label(self) -> String {
+        match self {
+            Self::NextCycle => "账单日当天计入下期".into(),
+            Self::CurrentCycle => "账单日当天计入本期".into(),
+            Self::CutoffTime(time) => {
+                let hm = time.format("%H:%M");
+                format!("账单日 {hm} 前计入本期，{hm} 起计入下期")
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BillingDayEffect {
@@ -128,17 +198,30 @@ fn repayment_in_month(
     date_with_clamped_day(month, day)
 }
 
-/// 消费归属原始账期；还款日只能在出账当月或次月，不随查询日期移动。
-pub(crate) fn statement_dates(
-    posted: NaiveDate,
+/// 消费归属原始账期；按账户账单日割接规则判定账单日当天归本期或下期。
+/// 还款日只能在出账当月或次月，不随查询日期移动。
+pub(crate) fn statement_dates_at(
+    posted: NaiveDateTime,
+    account_kind: &str,
     detail: Option<&account_detail::Model>,
 ) -> Result<(NaiveDate, NaiveDate), String> {
-    let month = month_start(posted);
+    let posted_date = posted.date();
+    let month = month_start(posted_date);
     let current_close = billing_close(month, detail)?;
-    let close = if posted <= current_close {
-        current_close
-    } else {
+    let cutoff = BillingCutoff::resolve(account_kind, detail)?;
+    let goes_next = match posted_date.cmp(&current_close) {
+        Ordering::Less => false,
+        Ordering::Greater => true,
+        Ordering::Equal => match cutoff {
+            BillingCutoff::CurrentCycle => false,
+            BillingCutoff::NextCycle => true,
+            BillingCutoff::CutoffTime(limit) => posted.time() >= limit,
+        },
+    };
+    let close = if goes_next {
         billing_close(shift_month(month, true)?, detail)?
+    } else {
+        current_close
     };
     let current_due = repayment_in_month(close, detail)?;
     let due = if current_due >= close {
@@ -149,16 +232,35 @@ pub(crate) fn statement_dates(
     Ok((close, due))
 }
 
+/// 判断给定本地发生时间是否早于该账期的出账割接点（用于区分出账前/出账后退款）。
+pub(crate) fn is_before_statement_close(
+    local_at: NaiveDateTime,
+    close: NaiveDate,
+    cutoff: BillingCutoff,
+) -> bool {
+    match local_at.date().cmp(&close) {
+        Ordering::Less => true,
+        Ordering::Greater => false,
+        Ordering::Equal => match cutoff {
+            BillingCutoff::CurrentCycle => true,
+            BillingCutoff::NextCycle => false,
+            BillingCutoff::CutoffTime(limit) => local_at.time() < limit,
+        },
+    }
+}
+
 /// 严格晚于给定日期的下一次出账日；用于判断“下一期准备出账”的分期。
 pub(crate) fn next_billing_close(
     on: NaiveDate,
     detail: Option<&account_detail::Model>,
 ) -> Result<NaiveDate, String> {
-    let (mut close, _) = statement_dates(on, detail)?;
-    if close <= on {
-        close = billing_close(shift_month(close, true)?, detail)?;
+    let month = month_start(on);
+    let current_close = billing_close(month, detail)?;
+    if current_close > on {
+        Ok(current_close)
+    } else {
+        billing_close(shift_month(month, true)?, detail)
     }
-    Ok(close)
 }
 
 /// 分期还款日之前（含当天）的最近一次出账日。
@@ -192,7 +294,20 @@ mod tests {
             pending_billing_day: pending,
             billing_day_effective_on: effective_on.map(date),
             repayment_day: 0,
+            billing_cutoff_mode: String::new(),
+            billing_cutoff_time: String::new(),
         }
+    }
+
+    fn statement_dates(
+        posted: NaiveDate,
+        detail: Option<&account_detail::Model>,
+    ) -> Result<(NaiveDate, NaiveDate), String> {
+        statement_dates_at(
+            posted.and_hms_opt(12, 0, 0).unwrap(),
+            "credit_card",
+            detail,
+        )
     }
 
     #[test]
@@ -383,5 +498,80 @@ mod tests {
         );
         assert_eq!(BillingDayEffect::parse(""), None);
         assert_eq!(BillingDayEffect::parse("later"), None);
+    }
+
+    #[test]
+    fn billing_cutoff_modes_and_legacy_defaults_split_closing_day_accurately() {
+        let legacy_service = detail(1, None, None);
+        assert_eq!(
+            BillingCutoff::resolve("credit_service", Some(&legacy_service)).unwrap(),
+            BillingCutoff::NextCycle
+        );
+        assert_eq!(
+            BillingCutoff::resolve("credit_card", Some(&legacy_service)).unwrap(),
+            BillingCutoff::CurrentCycle
+        );
+
+        // 花呗（账单日 1 日、还款日 9 日，NextCycle）：11月1日当天消费进入 12月1日账单。
+        let mut huabei = detail(1, None, None);
+        huabei.repayment_day = 9;
+        assert_eq!(
+            statement_dates_at(
+                date("2026-10-31").and_hms_opt(23, 59, 0).unwrap(),
+                "credit_service",
+                Some(&huabei)
+            )
+            .unwrap(),
+            (date("2026-11-01"), date("2026-11-09"))
+        );
+        assert_eq!(
+            statement_dates_at(
+                date("2026-11-01").and_hms_opt(0, 0, 0).unwrap(),
+                "credit_service",
+                Some(&huabei)
+            )
+            .unwrap(),
+            (date("2026-12-01"), date("2026-12-09"))
+        );
+
+        // 建行（账单日 15 日、还款日 5 日，17:00 割接）：16:59 归本期，17:00 归下期。
+        let mut ccb = detail(15, None, None);
+        ccb.repayment_day = 5;
+        ccb.billing_cutoff_mode = "cutoff_time".into();
+        ccb.billing_cutoff_time = "17:00".into();
+        assert_eq!(
+            statement_dates_at(
+                date("2026-11-15").and_hms_opt(16, 59, 59).unwrap(),
+                "credit_card",
+                Some(&ccb)
+            )
+            .unwrap(),
+            (date("2026-11-15"), date("2026-12-05"))
+        );
+        assert_eq!(
+            statement_dates_at(
+                date("2026-11-15").and_hms_opt(17, 0, 0).unwrap(),
+                "credit_card",
+                Some(&ccb)
+            )
+            .unwrap(),
+            (date("2026-12-15"), date("2027-01-05"))
+        );
+        assert!(is_before_statement_close(
+            date("2026-11-15").and_hms_opt(16, 59, 0).unwrap(),
+            date("2026-11-15"),
+            BillingCutoff::CutoffTime(NaiveTime::from_hms_opt(17, 0, 0).unwrap())
+        ));
+        assert!(!is_before_statement_close(
+            date("2026-11-15").and_hms_opt(17, 0, 0).unwrap(),
+            date("2026-11-15"),
+            BillingCutoff::CutoffTime(NaiveTime::from_hms_opt(17, 0, 0).unwrap())
+        ));
+        assert_eq!(
+            next_billing_close(date("2026-11-15"), Some(&ccb)).unwrap(),
+            date("2026-12-15")
+        );
+        assert!(BillingCutoff::parse_form("cutoff_time", "25:00").is_err());
+        assert!(BillingCutoff::parse_form("unknown", "").is_err());
     }
 }

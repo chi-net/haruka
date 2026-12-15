@@ -46,7 +46,7 @@
 {% when Some with (service) %}
 <section data-account-credit-summary class="bg-white rounded-lg border {% if service.danger %}border-red-400{% else %}border-gray-200{% endif %} p-4 mb-5">
   <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-    <div><h2 class="font-medium">账单应还与已还估算</h2><p class="text-xs text-gray-500 mt-0.5">实际金额与日期以金融机构账单为准。</p></div>
+    <div><h2 class="font-medium">账单应还与已还估算</h2><p class="text-xs text-gray-500 mt-0.5">{% if !service.billing_cutoff_label.is_empty() %}{{ service.billing_cutoff_label }} · {% endif %}实际金额与日期以金融机构账单为准。</p></div>
     <a href="/repayments/new?account_id={{ id }}" class="text-sm text-blue-600 hover:underline">去还款</a>
   </div>
   <dl class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
@@ -66,6 +66,7 @@
       <h3 class="font-semibold text-gray-900">已出账应还</h3>
       <span class="font-mono font-bold text-red-700">{{ service.due_total }}</span>
     </div>
+    {% if !service.due.is_empty() %}<p class="mt-0.5 text-xs text-gray-500">普通消费 <span class="font-mono">{{ service.due_ordinary_total }}</span> · 分期 <span class="font-mono">{{ service.due_installment_total }}</span></p>{% endif %}
     {% if service.has_due_paid %}<p class="mt-0.5 text-xs text-gray-600">账单原应还 <span class="font-mono">{{ service.due_billed_total }}</span> · 已还 <span class="font-mono text-green-700">{{ service.due_paid_total }}</span></p>{% endif %}
     {% if service.due.is_empty() %}
       {% match service.latest_settled %}

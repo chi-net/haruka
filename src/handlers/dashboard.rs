@@ -9,6 +9,7 @@ use sea_orm::{EntityTrait, QueryOrder};
 use std::collections::HashMap;
 
 use crate::{
+    credit_dates::BillingCutoff,
     credit_statements::{self, Ledger},
     crypto, currency,
     entity::{
@@ -259,6 +260,7 @@ pub(crate) struct CreditDueSummary {
 pub(crate) struct CreditAccountSummary {
     pub name: String,
     pub kind: String,
+    pub billing_cutoff_label: String,
     pub used: String,
     pub available: String,
     pub limit: String,
@@ -272,6 +274,8 @@ pub(crate) struct CreditAccountSummary {
     pub unbilled_paid: String,
     pub has_unbilled_paid: bool,
     pub due: Vec<CreditDueSummary>,
+    pub due_ordinary_total: String,
+    pub due_installment_total: String,
     pub due_total: String,
     pub due_billed_total: String,
     pub due_paid_total: String,
@@ -400,12 +404,15 @@ fn credit_due_summary(
 pub(crate) fn build_credit_account_summary(
     name: String,
     account: &account::Model,
+    detail: Option<&account_detail::Model>,
     balance: i64,
     limit: i64,
     statement: credit_statements::Statement,
     today: NaiveDate,
 ) -> HandlerResult<CreditAccountSummary> {
     let amounts = credit_amounts(balance, limit);
+    let due_ordinary_total = statement.due_ordinary_total().map_err(err500)?;
+    let due_installment_total = statement.due_installment_total().map_err(err500)?;
     let due_total = statement.due_total().map_err(err500)?;
     let due_billed_total = statement.due_billed_total().map_err(err500)?;
     let due_paid_total = statement.due_paid_total().map_err(err500)?;
@@ -413,9 +420,13 @@ pub(crate) fn build_credit_account_summary(
     let unbilled_paid = statement.unbilled_paid_total().map_err(err500)?;
     let overpayment = balance.max(0);
     let show_prepayment = balance <= 0 && statement.prepayment > 0;
+    let billing_cutoff_label = BillingCutoff::resolve(&account.kind, detail)
+        .map(BillingCutoff::summary_label)
+        .unwrap_or_default();
     Ok(CreditAccountSummary {
         name,
         kind: account_kind_label(&account.kind).into(),
+        billing_cutoff_label,
         used: currency::format(amounts.used, &account.currency),
         available: currency::format(amounts.available, &account.currency),
         limit: currency::format(limit, &account.currency),
@@ -428,6 +439,8 @@ pub(crate) fn build_credit_account_summary(
         unbilled_total: currency::format(unbilled_total, &account.currency),
         unbilled_paid: currency::format(unbilled_paid, &account.currency),
         has_unbilled_paid: unbilled_paid > 0,
+        due_ordinary_total: currency::format(due_ordinary_total, &account.currency),
+        due_installment_total: currency::format(due_installment_total, &account.currency),
         due_total: currency::format(due_total, &account.currency),
         due_billed_total: currency::format(due_billed_total, &account.currency),
         due_paid_total: currency::format(due_paid_total, &account.currency),
@@ -662,7 +675,13 @@ pub async fn show(
             }
             let statement = statement.ok_or_else(|| err500("信用账户账单估算缺失"))?;
             credit_accounts.push(build_credit_account_summary(
-                name, account, balance, limit, statement, today,
+                name,
+                account,
+                details.get(&account.id),
+                balance,
+                limit,
+                statement,
+                today,
             )?);
         } else if account.kind == "investment" {
             let summary = investment_summary(

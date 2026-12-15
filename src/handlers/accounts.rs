@@ -19,7 +19,7 @@ use std::{
 };
 
 use crate::{
-    credit_dates::{self, BillingDayEffect, BillingSchedule},
+    credit_dates::{self, BillingCutoff, BillingDayEffect, BillingSchedule},
     credit_statements::{self, Ledger},
     crypto, currency,
     entity::{
@@ -127,6 +127,8 @@ struct AccountFormTemplate {
     is_edit: bool,
     billing_schedule_summary: String,
     repayment_day: String,
+    billing_cutoff_mode: String,
+    billing_cutoff_time: String,
     transfer_fee_rate: String,
     note: String,
 }
@@ -160,6 +162,10 @@ pub struct AccountFormData {
     billing_day_effective: String,
     #[serde(default)]
     repayment_day: String,
+    #[serde(default)]
+    billing_cutoff_mode: String,
+    #[serde(default)]
+    billing_cutoff_time: String,
     #[serde(default)]
     transfer_fee_rate: String,
     note: String,
@@ -216,6 +222,7 @@ fn billing_schedule_summary(detail: &account_detail::Model, today: chrono::Naive
 }
 
 fn credit_summary(
+    account_kind: &str,
     detail: &account_detail::Model,
     dek: &crypto::Dek,
     currency: &str,
@@ -225,10 +232,19 @@ fn credit_summary(
     if billing_day <= 0 {
         return String::new();
     }
+    let cutoff = BillingCutoff::resolve(account_kind, Some(detail))
+        .map(BillingCutoff::summary_label)
+        .unwrap_or_default();
+    let cutoff_part = if cutoff.is_empty() {
+        String::new()
+    } else {
+        format!(" · {cutoff}")
+    };
     format!(
-        "授信额 {} · {} · 还款日 {} 日{}",
+        "授信额 {} · {}{} · 还款日 {} 日{}",
         currency::format(crypto::decrypt_cents(dek, &detail.credit_limit), currency),
         billing_schedule_summary(detail, today),
+        cutoff_part,
         if detail.repayment_day > 0 {
             detail.repayment_day
         } else {
@@ -265,6 +281,7 @@ async fn save_account_detail<C: ConnectionTrait>(
     credit_limit: i64,
     schedule: BillingSchedule,
     repayment_day: i32,
+    cutoff: Option<BillingCutoff>,
 ) -> HandlerResult<()> {
     let billing_day = schedule.billing_day;
     let (card_number, account_username, credit_limit, billing_day, repayment_day) = match kind {
@@ -298,6 +315,13 @@ async fn save_account_detail<C: ConnectionTrait>(
             .map_err(err500)?;
         return Ok(());
     }
+    let (cutoff_mode, cutoff_time) = if matches!(kind, "credit_card" | "credit_service") {
+        cutoff
+            .unwrap_or(BillingCutoff::NextCycle)
+            .as_storage()
+    } else {
+        ("", String::new())
+    };
 
     account_detail::Entity::insert(account_detail::ActiveModel {
         account_id: Set(account_id),
@@ -316,6 +340,8 @@ async fn save_account_detail<C: ConnectionTrait>(
             None
         }),
         repayment_day: Set(repayment_day),
+        billing_cutoff_mode: Set(cutoff_mode.to_string()),
+        billing_cutoff_time: Set(cutoff_time),
     })
     .on_conflict(
         OnConflict::column(account_detail::Column::AccountId)
@@ -327,6 +353,8 @@ async fn save_account_detail<C: ConnectionTrait>(
                 account_detail::Column::PendingBillingDay,
                 account_detail::Column::BillingDayEffectiveOn,
                 account_detail::Column::RepaymentDay,
+                account_detail::Column::BillingCutoffMode,
+                account_detail::Column::BillingCutoffTime,
             ])
             .to_owned(),
     )
@@ -628,6 +656,30 @@ fn parse_credit_settings(
     Ok((credit_limit, billing_day, repayment_day))
 }
 
+fn parse_credit_cutoff(
+    kind: &str,
+    mode: &str,
+    cutoff_time: &str,
+    existing: Option<(&str, Option<&account_detail::Model>)>,
+) -> HandlerResult<Option<BillingCutoff>> {
+    if !matches!(kind, "credit_card" | "credit_service") {
+        return Ok(None);
+    }
+    if mode.trim().is_empty() {
+        return match existing {
+            Some((old_kind, detail)) if matches!(old_kind, "credit_card" | "credit_service") => {
+                BillingCutoff::resolve(old_kind, detail)
+                    .map(Some)
+                    .map_err(|error| bad_request(&error))
+            }
+            _ => Ok(Some(BillingCutoff::NextCycle)),
+        };
+    }
+    BillingCutoff::parse_form(mode, cutoff_time)
+        .map(Some)
+        .map_err(|error| bad_request(&error))
+}
+
 pub async fn list(
     State(state): State<AppState>,
     Extension(SessionDek(dek)): Extension<SessionDek>,
@@ -723,7 +775,7 @@ pub async fn list(
         .map(|account| {
             let detail = details.get(&account.id);
             let credit_summary = detail
-                .map(|item| credit_summary(item, &dek, &account.currency, today))
+                .map(|item| credit_summary(&account.kind, item, &dek, &account.currency, today))
                 .unwrap_or_default();
             AccountRow {
                 id: account.id,
@@ -869,6 +921,7 @@ pub async fn detail(
             Some(super::dashboard::build_credit_account_summary(
                 crypto::decrypt_string(&dek, &account.name),
                 &account,
+                detail.as_ref(),
                 balance,
                 limit,
                 statement,
@@ -1143,7 +1196,7 @@ pub async fn detail(
         .unwrap_or_default();
     let credit_summary = detail
         .as_ref()
-        .map(|item| credit_summary(item, &dek, &account.currency, today))
+        .map(|item| credit_summary(&account.kind, item, &dek, &account.currency, today))
         .unwrap_or_default();
     let html = AccountDetailTemplate {
         id,
@@ -1228,6 +1281,8 @@ pub async fn new_form(State(state): State<AppState>) -> HandlerResult<Html<Strin
         is_edit: false,
         billing_schedule_summary: String::new(),
         repayment_day: String::new(),
+        billing_cutoff_mode: "next_cycle".into(),
+        billing_cutoff_time: "17:00".into(),
         transfer_fee_rate: "0".into(),
         note: String::new(),
     }
@@ -1257,6 +1312,12 @@ pub async fn create(
         &form.credit_limit,
         &form.billing_day,
         &form.repayment_day,
+    )?;
+    let cutoff = parse_credit_cutoff(
+        &form.account_kind,
+        &form.billing_cutoff_mode,
+        &form.billing_cutoff_time,
+        None,
     )?;
     let transfer_fee_rate = if form.account_kind == "investment" {
         0
@@ -1308,6 +1369,7 @@ pub async fn create(
             ..BillingSchedule::default()
         },
         repayment_day,
+        cutoff,
     )
     .await?;
     transaction.commit().await.map_err(err500)?;
@@ -1365,6 +1427,18 @@ pub async fn edit_form(
         .filter(|detail| detail.repayment_day > 0)
         .map(|detail| detail.repayment_day.to_string())
         .unwrap_or_default();
+    let (billing_cutoff_mode, billing_cutoff_time) =
+        if matches!(account.kind.as_str(), "credit_card" | "credit_service") {
+            let resolved = BillingCutoff::resolve(&account.kind, detail.as_ref())
+                .unwrap_or_else(|_| BillingCutoff::legacy_default(&account.kind));
+            let (mode, time) = resolved.as_storage();
+            (
+                mode.to_string(),
+                if time.is_empty() { "17:00".into() } else { time },
+            )
+        } else {
+            ("next_cycle".into(), "17:00".into())
+        };
     let html = AccountFormTemplate {
         heading: "编辑账户".into(),
         action: format!("/accounts/{id}/edit"),
@@ -1380,6 +1454,8 @@ pub async fn edit_form(
         is_edit: true,
         billing_schedule_summary,
         repayment_day,
+        billing_cutoff_mode,
+        billing_cutoff_time,
         transfer_fee_rate: super::fees::format_rate(crypto::decrypt_cents(
             &dek,
             &account.transfer_fee_rate_bps,
@@ -1542,6 +1618,12 @@ pub async fn update(
         } else {
             form.account_username
         };
+    let cutoff = parse_credit_cutoff(
+        &form.account_kind,
+        &form.billing_cutoff_mode,
+        &form.billing_cutoff_time,
+        Some((&account.kind, existing_detail.as_ref())),
+    )?;
     let schedule = if matches!(form.account_kind.as_str(), "credit_card" | "credit_service") {
         BillingSchedule::for_edit(
             existing_detail
@@ -1571,6 +1653,7 @@ pub async fn update(
         credit_limit,
         schedule,
         repayment_day,
+        cutoff,
     )
     .await?;
     transaction.commit().await.map_err(err500)?;

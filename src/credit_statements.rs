@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{NaiveDate, NaiveDateTime};
 
 use crate::{
-    credit_dates::{installment_billing_close, next_billing_close, statement_dates},
+    credit_dates::{
+        installment_billing_close, is_before_statement_close, next_billing_close,
+        statement_dates_at, BillingCutoff,
+    },
     crypto,
     entity::{
         account, account_detail, balance_adjustment, bill, debt_record, installment_item,
@@ -82,6 +85,12 @@ impl Statement {
         self.due
             .iter()
             .try_fold(0i64, |total, due| add(total, due.ordinary))
+    }
+
+    pub(crate) fn due_installment_total(&self) -> Result<i64, String> {
+        self.due
+            .iter()
+            .try_fold(0i64, |total, due| add(total, due.installment))
     }
 
     pub(crate) fn due_billed_total(&self) -> Result<i64, String> {
@@ -540,6 +549,7 @@ pub(crate) fn calculate(
     }
 
     // 同一 UTC 时间使用固定来源顺序和主键，数据库返回顺序不影响 FIFO。
+    let billing_cutoff = BillingCutoff::resolve(&account.kind, detail)?;
     events.sort_unstable_by_key(|event| (event.happened_at, event.source, event.id));
     let mut entries: Vec<DebitEntry> = Vec::new();
     let mut fifo_cursor = 0usize;
@@ -555,12 +565,12 @@ pub(crate) fn calculate(
                     credit = sub(credit, absorbed)?;
                 }
                 EventKind::OrdinaryRefund(original) => {
-                    let refund_date = time_zone.date(event.happened_at);
+                    let refund_local = time_zone.local_datetime(event.happened_at).naive_local();
                     if let Some(entry) = entries
                         .iter_mut()
                         .find(|entry| entry.bill_id == Some(original))
                     {
-                        if refund_date <= entry.close {
+                        if is_before_statement_close(refund_local, entry.close, billing_cutoff) {
                             // 出账前同笔退款直接冲减该笔原消费，避免跨期错误抵扣上期账单。
                             let cut_rem = credit.min(entry.remaining);
                             entry.remaining = sub(entry.remaining, cut_rem)?;
@@ -617,7 +627,8 @@ pub(crate) fn calculate(
             if event.kind == EventKind::OrdinaryOutflow && remaining == 0 {
                 continue;
             }
-            let (close, due_date) = statement_dates(time_zone.date(event.happened_at), detail)?;
+            let local_at = time_zone.local_datetime(event.happened_at).naive_local();
+            let (close, due_date) = statement_dates_at(local_at, &account.kind, detail)?;
             let is_internal_offset = event.kind == EventKind::InternalOffset;
             let (billed, paid) = if is_internal_offset {
                 (0, 0)
@@ -836,6 +847,8 @@ mod tests {
                     pending_billing_day: None,
                     billing_day_effective_on: None,
                     repayment_day,
+                    billing_cutoff_mode: String::new(),
+                    billing_cutoff_time: String::new(),
                 },
                 dek,
                 bills: Vec::new(),
@@ -1509,5 +1522,38 @@ mod tests {
         assert!(before_future_paid.has_future_entries);
         assert_eq!(before_future_paid.installment_principal, 60000);
         assert_eq!(before_future_paid.due, vec![due("2026-10-28", 0, 30000)]);
+    }
+
+    #[test]
+    fn billing_cutoff_splits_closing_day_and_refund_timing_by_account_config() {
+        // 存量信贷服务（空模式）自动按账单日当天计入下期（如花呗 1 日出账、9 日还）。
+        let mut huabei = Fixture::new(1, 9);
+        huabei.account.kind = "credit_service".into();
+        huabei.bill(1, "2026-10-31 12:00:00", "expense", 40000);
+        huabei.bill(2, "2026-11-01 08:00:00", "expense", 15000);
+        let stmt = huabei.calculate("2026-11-01").unwrap();
+        assert_eq!(stmt.due, vec![due("2026-11-09", 40000, 0)]);
+        assert_eq!(stmt.unbilled, 15000);
+
+        // 花呗 11月1日（账单日当天）对上期消费退款，属于出账后退款：保留原应还 400 并记为已还 100。
+        huabei.bill(3, "2026-11-01 10:00:00", "income", 10000);
+        huabei.bills.last_mut().unwrap().refund_of_bill_id = Some(1);
+        let after_refund = huabei.calculate("2026-11-01").unwrap();
+        assert_eq!(
+            after_refund.due,
+            vec![due_with_paid("2026-11-09", 40000, 10000, 0, 0)]
+        );
+        assert_eq!(after_refund.unbilled, 15000);
+
+        // 信用卡按北京时间 17:00 割接（UTC 08:59 -> 北京 16:59 归本期；UTC 09:00 -> 北京 17:00 归下期）。
+        let mut ccb = Fixture::new(15, 5);
+        ccb.detail.billing_cutoff_mode = "cutoff_time".into();
+        ccb.detail.billing_cutoff_time = "17:00".into();
+        ccb.bill(1, "2026-11-15 08:59:00", "expense", 20000);
+        ccb.bill(2, "2026-11-15 09:00:00", "expense", 35000);
+        let shanghai = ClientTimeZone(chrono_tz::Asia::Shanghai);
+        let ccb_stmt = ccb.calculate_in("2026-11-15", shanghai).unwrap();
+        assert_eq!(ccb_stmt.due, vec![due("2026-12-05", 20000, 0)]);
+        assert_eq!(ccb_stmt.unbilled, 35000);
     }
 }

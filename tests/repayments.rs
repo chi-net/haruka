@@ -1558,3 +1558,169 @@ async fn installment_amount_edit_enforces_credit_limit_and_credit_service_zero_c
     );
     assert_eq!(app.balance(service).await, "CNY 0.00");
 }
+
+#[tokio::test]
+async fn billing_cutoff_modes_configure_and_split_billed_and_unbilled_accurately() {
+    use chrono::Datelike;
+
+    let app = TestApp::start().await;
+    let now = chrono::Utc::now();
+    let today = now.date_naive();
+    if today.day() > 28 {
+        // 仅在 1..=28 日做同日账单日端到端测试；月末钳制已在单元测试中完整覆盖。
+        return;
+    }
+    let billing_day = today.day() as i32;
+    let card = app
+        .account_with_billing("credit_card", "CNY", billing_day)
+        .await;
+    // 新建账户默认 next_cycle：今天（账单日当天）的普通消费应计入未出账，而分期第 1 期已出账。
+    app.installment_bill(card, "900", today + chrono::Duration::days(3))
+        .await;
+    let same_day_bill_time = today
+        .and_hms_opt(0, 5, 0)
+        .unwrap()
+        .min(now.naive_utc() - chrono::Duration::minutes(1))
+        .format("%Y-%m-%dT%H:%M")
+        .to_string();
+    assert_eq!(
+        app.post(
+            "/bills",
+            &[
+                ("account_id", card.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "120".into()),
+                ("category", "还款回归消费".into()),
+                ("note", "账单日当天消费".into()),
+                ("happened_at", same_day_bill_time),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+
+    let next_opts = app.options(card).await;
+    assert_eq!(next_opts["due_ordinary_cents"], "0");
+    assert_eq!(next_opts["due_installment_cents"], "30000");
+    assert_eq!(next_opts["due_total_cents"], "30000");
+    assert_eq!(next_opts["unbilled_ordinary_cents"], "12000");
+    assert_eq!(next_opts["unbilled_installment_cents"], "30000");
+    assert_eq!(next_opts["unbilled_total_cents"], "42000");
+
+    // 非法截止时间必须拒绝。
+    let edit_fields = |mode: &str, cutoff_time: &str| {
+        vec![
+            ("name", "割接测试卡".into()),
+            ("account_kind", "credit_card".into()),
+            ("currency", "CNY".into()),
+            ("card_number", String::new()),
+            ("account_username", String::new()),
+            ("credit_limit", "10000".into()),
+            ("billing_day", billing_day.to_string()),
+            ("billing_day_effective", "immediate".into()),
+            ("repayment_day", "20".into()),
+            ("billing_cutoff_mode", mode.into()),
+            ("billing_cutoff_time", cutoff_time.into()),
+            ("transfer_fee_rate", "0".into()),
+            ("note", String::new()),
+        ]
+    };
+    assert_eq!(
+        app.post(
+            &format!("/accounts/{card}/edit"),
+            &edit_fields("cutoff_time", "99:99")
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // 切换为 current_cycle（当天计入本期）：同一笔 120 元立刻归入已出账普通消费。
+    assert_eq!(
+        app.post(
+            &format!("/accounts/{card}/edit"),
+            &edit_fields("current_cycle", "")
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    let current_opts = app.options(card).await;
+    assert_eq!(current_opts["due_ordinary_cents"], "12000");
+    assert_eq!(current_opts["due_installment_cents"], "30000");
+    assert_eq!(current_opts["due_total_cents"], "42000");
+    assert_eq!(current_opts["unbilled_ordinary_cents"], "0");
+    assert_eq!(current_opts["unbilled_installment_cents"], "30000");
+    assert_eq!(current_opts["unbilled_total_cents"], "30000");
+
+    // 切换为 cutoff_time = 00:00（当天 00:00 起计入下期）：回到未出账。
+    assert_eq!(
+        app.post(
+            &format!("/accounts/{card}/edit"),
+            &edit_fields("cutoff_time", "00:00")
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    let cutoff_opts = app.options(card).await;
+    assert_eq!(cutoff_opts["due_ordinary_cents"], "0");
+    assert_eq!(cutoff_opts["unbilled_ordinary_cents"], "12000");
+
+    // 模拟旧库空 billing_cutoff_mode：存量信用卡保留 current_cycle，存量信贷服务默认 next_cycle。
+    app.db
+        .execute(Statement::from_string(
+            DbBackend::Sqlite,
+            format!(
+                "UPDATE account_details SET billing_cutoff_mode = '', billing_cutoff_time = '' WHERE account_id = {card}"
+            ),
+        ))
+        .await
+        .unwrap();
+    let legacy_card_opts = app.options(card).await;
+    assert_eq!(legacy_card_opts["due_ordinary_cents"], "12000");
+    assert_eq!(legacy_card_opts["unbilled_ordinary_cents"], "0");
+
+    let service = app
+        .account_with_billing("credit_service", "CNY", billing_day)
+        .await;
+    app.db
+        .execute(Statement::from_string(
+            DbBackend::Sqlite,
+            format!(
+                "UPDATE account_details SET billing_cutoff_mode = '', billing_cutoff_time = '' WHERE account_id = {service}"
+            ),
+        ))
+        .await
+        .unwrap();
+    let same_day_service_time = today
+        .and_hms_opt(0, 5, 0)
+        .unwrap()
+        .min(now.naive_utc() - chrono::Duration::minutes(1))
+        .format("%Y-%m-%dT%H:%M")
+        .to_string();
+    assert_eq!(
+        app.post(
+            "/bills",
+            &[
+                ("account_id", service.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "88".into()),
+                ("category", "还款回归消费".into()),
+                ("note", "存量花呗账单日消费".into()),
+                ("happened_at", same_day_service_time),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let legacy_service_opts = app.options(service).await;
+    assert_eq!(legacy_service_opts["due_ordinary_cents"], "0");
+    assert_eq!(legacy_service_opts["unbilled_ordinary_cents"], "8800");
+
+    let dashboard = app.get("/dashboard").await.text().await.unwrap();
+    assert!(dashboard.contains("账单日当天计入下期"));
+    assert!(dashboard.contains("账单日当天计入本期"));
+}
