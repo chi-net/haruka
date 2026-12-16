@@ -19,6 +19,9 @@ pub struct Model {
     /// 公开明文公安备案号，仅链接到固定公安备案网站。
     #[sea_orm(column_type = "Text", default_value = "")]
     pub public_security_record: String,
+    /// 手工记账允许的最早回溯天数（防呆锁定）；默认 14 天（2 周），0 表示不限制。
+    #[sea_orm(default_value = 14)]
+    pub entry_time_lock_days: i32,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

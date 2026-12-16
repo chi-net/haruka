@@ -99,6 +99,16 @@ impl TestApp {
                 StatusCode::SEE_OTHER
             );
         }
+        assert_eq!(
+            app.post(
+                "/settings/time-lock",
+                &[("entry_time_lock_days", "0".into())],
+                None
+            )
+            .await
+            .status(),
+            StatusCode::SEE_OTHER
+        );
         app
     }
 

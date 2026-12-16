@@ -1,4 +1,4 @@
-<section id="quick-entry" class="mb-5 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+<section id="quick-entry" data-time-lock-days="{{ entry_time_lock_days }}" class="mb-5 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
   <h2 class="mb-4 text-lg font-semibold">{{ quick_entry_heading }}</h2>
   <noscript>{% include "quick_entry_fallback.html" %}</noscript>
   <div id="quick-entry-enhanced" hidden>
@@ -82,7 +82,7 @@
       <p id="quick-entry-unavailable" class="hidden text-sm text-amber-700" role="status"></p>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div><label id="quick-transfer-amount-label" for="quick-transfer-amount" class="mb-1 block text-xs text-gray-500">金额</label><input id="quick-transfer-amount" name="amount" type="number" step="0.01" min="0.01" required placeholder="输入金额" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-base font-mono"></div>
-        <div data-utc-field><div class="mb-1 flex items-center justify-between gap-2"><label for="quick-transfer-time" class="block text-xs text-gray-500">时间</label><button id="quick-time-reset" type="button" class="text-xs text-blue-700 hover:underline">重置到现在</button></div><input id="quick-transfer-time" data-utc-picker data-utc-value="{{ happened_at }}" value="{{ happened_at }}" type="datetime-local" required class="min-w-0 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"><input id="quick-transfer-time-utc" data-utc-target name="happened_at" type="hidden" value="{{ happened_at }}"></div>
+        <div data-utc-field><div class="mb-1 flex items-center justify-between gap-2"><label for="quick-transfer-time" class="block text-xs text-gray-500">时间</label><button id="quick-time-reset" type="button" class="text-xs text-blue-700 hover:underline">重置到现在</button></div><input id="quick-transfer-time" data-utc-picker data-utc-value="{{ happened_at }}" value="{{ happened_at }}" type="datetime-local" required class="min-w-0 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"><input id="quick-transfer-time-utc" data-utc-target name="happened_at" type="hidden" value="{{ happened_at }}">{% if entry_time_lock_days > 0 %}<p class="mt-1 text-xs text-gray-400">仅允许近 {{ entry_time_lock_days }} 天内（<a href="/settings" class="text-blue-600 hover:underline">设置</a>）。</p>{% endif %}</div>
       </div>
       <fieldset data-quick-fields="transfer" disabled class="hidden min-w-0">
         <div id="quick-transfer-settings" class="rounded-lg border border-gray-200 p-3">
@@ -246,12 +246,41 @@
   const reset = document.getElementById('quick-time-reset');
   const picker = document.getElementById('quick-transfer-time');
   if (!root || !reset || !picker) return;
-  reset.addEventListener('click', () => {
+  const lockDays = Number(root.dataset.timeLockDays || '0');
+  const syncBounds = now => {
+    if (!window.harukaLocalDateTimeValue) return;
+    picker.max = window.harukaLocalDateTimeValue(now);
+    if (lockDays > 0) {
+      picker.min = window.harukaLocalDateTimeValue(new Date(now.getTime() - lockDays * 86400 * 1000));
+    } else {
+      picker.removeAttribute('min');
+    }
+  };
+  const syncNow = (force = false) => {
+    if (!root.isConnected || !window.harukaInitLocalTimes || !window.harukaLocalDateTimeValue) return;
     window.harukaInitLocalTimes(root);
-    picker.value = window.harukaLocalDateTimeValue(new Date());
+    const now = new Date();
+    syncBounds(now);
+    if (!force && picker.dataset.userEdited === 'true') return;
+    picker.dataset.userEdited = 'false';
+    picker.value = window.harukaLocalDateTimeValue(now);
     picker.dispatchEvent(new Event('input', { bubbles: true }));
     picker.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  ['input', 'change'].forEach(name => picker.addEventListener(name, event => {
+    if (event.isTrusted) picker.dataset.userEdited = 'true';
+  }));
+  reset.addEventListener('click', () => syncNow(true));
+  root.addEventListener('quick-mode-updated', () => syncNow(false));
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && root.isConnected) syncNow(false);
   });
+  root.harukaSyncCurrentTime = syncNow;
+  syncNow(true);
+  const timer = setInterval(() => {
+    if (!root.isConnected) { clearInterval(timer); return; }
+    syncNow(false);
+  }, 30000);
 })();
 (() => {
   const kind = document.getElementById('quick-bill-kind');
@@ -711,11 +740,6 @@
     if (before !== baseline()) throw new Error('未保存：账单或分期已变化，请核对最新金额后再确认。');
     if (root.dataset.repaymentUnavailable || !form.reportValidity()) throw new Error(root.dataset.repaymentUnavailable || '请核对还款表单。');
   };
-  root.harukaRepaymentConfirmation = () => {
-    const currency = to.selectedOptions[0]?.dataset.currency || '';
-    const labels = { custom: '账单还款', installment_all: '一次性结清分期', minimum: '最低还款并转分期' };
-    return `确认记录${labels[mode.value]}？\n扣款账户：${from.selectedOptions[0]?.textContent}\n还款账户：${to.selectedOptions[0]?.textContent}\n扣款金额：${amount.value} ${currency}${mode.value === 'minimum' ? '\n' + minimumPreview.textContent : ''}\n仅记账，不会实际扣款。`;
-  };
   modeTabs.forEach(tab => tab.addEventListener('click', () => {
     if (tab.disabled || mode.value === tab.dataset.repaymentModeTab) return;
     mode.value = tab.dataset.repaymentModeTab;
@@ -895,6 +919,7 @@
       form.dispatchEvent(new Event('quick-transfer-reset'));
       if (amount) amount.dispatchEvent(new Event('input'));
     }
+    if (root.harukaSyncCurrentTime) root.harukaSyncCurrentTime(true);
     if (amount) amount.focus();
   };
 
@@ -902,6 +927,7 @@
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (root.dataset.submitting === 'true' || root.dataset.editingDraft === 'true') return;
+      if (root.harukaSyncCurrentTime) root.harukaSyncCurrentTime(false);
       if (!form.reportValidity()) return;
       const button = form.querySelector('[data-quick-submit]');
       const status = form.querySelector('[data-quick-status]');
@@ -913,11 +939,8 @@
       try {
         if (form.dataset.quickForm === 'repayment') {
           await root.harukaPrepareRepayment();
-          if (!window.confirm(root.harukaRepaymentConfirmation())) {
-            status.textContent = '已取消，未记录还款。';
-            return;
-          }
         }
+        if (root.harukaSyncCurrentTime) root.harukaSyncCurrentTime(false);
         const response = await fetch(form.action, {
           method: 'POST',
           headers: { Accept: 'application/json' },
@@ -987,6 +1010,7 @@
     if (draft.note) note.value = draft.note;
     if (typeof draft.is_private === 'boolean') document.getElementById('quick-is-private').checked = draft.is_private;
     if (draft.happened_at_local && localTime) {
+      localTime.dataset.userEdited = 'true';
       localTime.value = draft.happened_at_local;
       localTime.dispatchEvent(new Event('input', { bubbles: true }));
       localTime.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1031,6 +1055,7 @@
         const localTime = billForm.querySelector('[data-utc-picker]');
         window.harukaInitLocalTimes(root);
         const date = window.harukaUtcDate(entry.happened_at);
+        localTime.dataset.userEdited = 'true';
         localTime.value = date ? window.harukaLocalDateTimeValue(date) : '';
         localTime.dispatchEvent(new Event('input', { bubbles: true }));
         localTime.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1066,6 +1091,7 @@
   };
 
   addButton.addEventListener('click', () => {
+    if (root.harukaSyncCurrentTime) root.harukaSyncCurrentTime(false);
     if (!billForm.reportValidity()) return;
     if (root.dataset.submitting === 'true' || billForm.dataset.quickForm !== 'bill') return;
     if (document.getElementById('quick-use-installment')?.checked) {

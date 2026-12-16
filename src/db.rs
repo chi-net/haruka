@@ -88,6 +88,13 @@ pub async fn init() -> DatabaseConnection {
         "TEXT NOT NULL DEFAULT ''",
     )
     .await;
+    ensure_column(
+        &db,
+        "preferences",
+        "entry_time_lock_days",
+        "INTEGER NOT NULL DEFAULT 14",
+    )
+    .await;
     db.execute(Statement::from_string(
         DbBackend::Sqlite,
         "INSERT OR IGNORE INTO preferences (id, default_currency, owner_name, sms_api_token_hash) VALUES (1, 'CNY', '', '')".to_string(),

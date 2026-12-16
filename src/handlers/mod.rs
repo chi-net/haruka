@@ -36,8 +36,13 @@ use axum::{
     response::{Html, IntoResponse, Response},
     Json,
 };
-use chrono::{NaiveDate, NaiveDateTime, Utc};
+use chrono::{Duration, NaiveDate, NaiveDateTime, Utc};
+use sea_orm::{ConnectionTrait, EntityTrait};
 use serde::Serialize;
+
+pub(crate) const DEFAULT_ENTRY_TIME_LOCK_DAYS: i32 = 14;
+pub(crate) const MAX_ENTRY_TIME_LOCK_DAYS: i32 = 36_500;
+
 /// Business records cannot predate 1970 or use a future timestamp.
 pub(crate) fn validate_occurred_at(value: NaiveDateTime) -> Result<(), (StatusCode, String)> {
     let minimum = NaiveDate::from_ymd_opt(1970, 1, 1)
@@ -56,6 +61,45 @@ pub(crate) fn validate_occurred_at(value: NaiveDateTime) -> Result<(), (StatusCo
         ));
     }
     Ok(())
+}
+
+pub(crate) async fn entry_time_lock_days<C: ConnectionTrait>(
+    db: &C,
+) -> Result<i32, (StatusCode, String)> {
+    let days = crate::entity::preference::Entity::find_by_id(1)
+        .one(db)
+        .await
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        .map(|pref| pref.entry_time_lock_days)
+        .unwrap_or(DEFAULT_ENTRY_TIME_LOCK_DAYS);
+    Ok(days.clamp(0, MAX_ENTRY_TIME_LOCK_DAYS))
+}
+
+pub(crate) fn validate_occurred_at_with_lock(
+    value: NaiveDateTime,
+    lock_days: i32,
+) -> Result<(), (StatusCode, String)> {
+    validate_occurred_at(value)?;
+    if lock_days > 0 {
+        let earliest = Utc::now().naive_utc() - Duration::days(i64::from(lock_days));
+        if value < earliest {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "时间不能早于当前时间前 {lock_days} 天（防误填锁定，可在设置中调整）"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn validate_entry_time_lock<C: ConnectionTrait>(
+    db: &C,
+    value: NaiveDateTime,
+) -> Result<(), (StatusCode, String)> {
+    let lock_days = entry_time_lock_days(db).await?;
+    validate_occurred_at_with_lock(value, lock_days)
 }
 
 /// 无时区数据库时间始终按 UTC 解释；仅查询和自然日聚合转换访问者的 IANA 时区。
@@ -485,5 +529,16 @@ mod identity_privacy_tests {
                 assert!(suffix.chars().count() < value.chars().count());
             }
         }
+    }
+
+    #[test]
+    fn entry_time_lock_rejects_older_dates_and_allows_zero_disable() {
+        let now = chrono::Utc::now().naive_utc();
+        let thirteen_days_ago = now - chrono::Duration::days(13);
+        let fifteen_days_ago = now - chrono::Duration::days(15);
+        assert!(super::validate_occurred_at_with_lock(thirteen_days_ago, 14).is_ok());
+        assert!(super::validate_occurred_at_with_lock(fifteen_days_ago, 14).is_err());
+        assert!(super::validate_occurred_at_with_lock(fifteen_days_ago, 30).is_ok());
+        assert!(super::validate_occurred_at_with_lock(fifteen_days_ago, 0).is_ok());
     }
 }

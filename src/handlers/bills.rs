@@ -129,6 +129,7 @@ struct QuickEntryPageTemplate {
     quick_entry_heading: String,
     quick_redirect_to: String,
     first_due_date: String,
+    entry_time_lock_days: i32,
 }
 
 #[derive(Template)]
@@ -1347,6 +1348,7 @@ pub async fn new_form(
         first_due_date: (time_zone.today() + chrono::Months::new(1))
             .format("%Y-%m-%d")
             .to_string(),
+        entry_time_lock_days: super::entry_time_lock_days(&state.db).await?,
     }
     .render()
     .map_err(err500)?;
@@ -1361,6 +1363,7 @@ pub async fn create(
 ) -> HandlerResult<Response> {
     let _balance_guard = state.balance_writes.lock().await;
     let parsed = parse_form(form)?;
+    super::validate_entry_time_lock(&state.db, parsed.happened_at).await?;
     let redirect_to = parsed.redirect_to.clone();
     let account = account::Entity::find_by_id(parsed.account_id)
         .one(&state.db)
@@ -1462,6 +1465,7 @@ pub async fn create_batch(
         );
     }
 
+    let lock_days = super::entry_time_lock_days(&state.db).await?;
     let mut parsed_entries = Vec::with_capacity(form.entries.len());
     let mut account_deltas = HashMap::<i64, i64>::new();
     for entry in form.entries {
@@ -1481,6 +1485,7 @@ pub async fn create_batch(
             installment_first_due_date: String::new(),
             redirect_to: None,
         })?;
+        super::validate_occurred_at_with_lock(parsed.happened_at, lock_days)?;
         if !accounts.contains_key(&parsed.account_id) {
             return Err(bad_request("批量记录中包含不存在的账户"));
         }
@@ -1729,6 +1734,9 @@ pub async fn update(
         installment_first_due_date: String::new(),
         redirect_to: None,
     })?;
+    if parsed.happened_at != b.happened_at {
+        super::validate_entry_time_lock(&state.db, parsed.happened_at).await?;
+    }
     let category = selected_category(&state, &dek, &parsed.kind, &parsed.category).await?;
     let old_amount = crypto::decrypt_cents(&dek, &b.amount);
     let old_signed = signed_amount(&b.kind, old_amount)?;

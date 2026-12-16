@@ -744,6 +744,10 @@ async fn main() {
             "/settings/currency",
             post(handlers::settings::update_currency),
         )
+        .route(
+            "/settings/time-lock",
+            post(handlers::settings::update_time_lock),
+        )
         .route("/settings/footer", post(handlers::settings::update_footer))
         .route(
             "/settings/owner-name",

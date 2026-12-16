@@ -36,6 +36,7 @@ struct PasskeyRow {
 struct SettingsTemplate {
     currencies: &'static [currency::CurrencyOption],
     default_currency: String,
+    entry_time_lock_days: i32,
     sms_token_custom: bool,
     recovery_configured: bool,
     passkeys: Vec<PasskeyRow>,
@@ -47,6 +48,11 @@ struct SettingsTemplate {
 #[derive(Deserialize)]
 pub struct CurrencyFormData {
     default_currency: String,
+}
+
+#[derive(Deserialize)]
+pub struct TimeLockFormData {
+    entry_time_lock_days: i32,
 }
 
 #[derive(Deserialize)]
@@ -87,12 +93,18 @@ pub async fn show(
         .one(&state.db)
         .await
         .map_err(err500)?;
+    let entry_time_lock_days = preferences
+        .as_ref()
+        .map(|item| item.entry_time_lock_days)
+        .unwrap_or(super::DEFAULT_ENTRY_TIME_LOCK_DAYS)
+        .clamp(0, super::MAX_ENTRY_TIME_LOCK_DAYS);
     let sms_token_custom = preferences
         .as_ref()
         .is_some_and(|item| !item.sms_api_token_hash.is_empty());
     let html = SettingsTemplate {
         currencies: currency::CURRENCIES,
         default_currency: currency::default_currency(&state).await.map_err(err500)?,
+        entry_time_lock_days,
         sms_token_custom,
         recovery_configured,
         passkeys,
@@ -145,6 +157,24 @@ pub async fn update_currency(
     preference::ActiveModel {
         id: Set(1),
         default_currency: Set(code),
+        ..Default::default()
+    }
+    .update(&state.db)
+    .await
+    .map_err(err500)?;
+    Ok(Redirect::to("/settings"))
+}
+
+pub async fn update_time_lock(
+    State(state): State<AppState>,
+    Form(form): Form<TimeLockFormData>,
+) -> HandlerResult<Redirect> {
+    if !(0..=super::MAX_ENTRY_TIME_LOCK_DAYS).contains(&form.entry_time_lock_days) {
+        return Err(bad_request("时间锁定天数须在 0 到 36500 之间（0 表示不限制）"));
+    }
+    preference::ActiveModel {
+        id: Set(1),
+        entry_time_lock_days: Set(form.entry_time_lock_days),
         ..Default::default()
     }
     .update(&state.db)

@@ -20,6 +20,16 @@ struct TestApp {
 }
 impl TestApp {
     async fn start() -> Self {
+        let app = Self::start_with_default_lock().await;
+        assert_eq!(
+            app.post("/settings/time-lock", &[("entry_time_lock_days", "0".into())])
+                .await
+                .status(),
+            StatusCode::SEE_OTHER
+        );
+        app
+    }
+    async fn start_with_default_lock() -> Self {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -1998,4 +2008,161 @@ async fn savings_switch_account_transfers_frozen_funds_and_accounts_page_shows_a
             .await,
         acc_b
     );
+}
+
+#[tokio::test]
+async fn entry_time_lock_defaults_to_two_weeks_and_is_configurable() {
+    let app = TestApp::start_with_default_lock().await;
+    let cash = app.asset_account("CNY").await;
+    let bank = app.asset_account("CNY").await;
+    app.force_balance(cash, "1000").await;
+
+    let settings_html = app.get("/settings").await.text().await.unwrap();
+    assert!(settings_html.contains("记账时间锁定"));
+    assert!(settings_html.contains("value=\"14\""));
+
+    let now = chrono::Utc::now();
+    let days_ago = |d: i64| (now - chrono::Duration::days(d)).format("%Y-%m-%dT%H:%M").to_string();
+
+    // 默认 14 天锁定：15 天前的消费和转账都被拦截，13 天前允许。
+    let blocked_bill = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", cash.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "10".into()),
+                ("category", "还款回归消费".into()),
+                ("note", "超期拦截".into()),
+                ("happened_at", days_ago(15)),
+            ],
+        )
+        .await;
+    assert_eq!(blocked_bill.status(), StatusCode::BAD_REQUEST);
+
+    let blocked_transfer = app
+        .post(
+            "/transfers",
+            &[
+                ("from_account_id", cash.to_string()),
+                ("to_account_id", bank.to_string()),
+                ("amount", "10".into()),
+                ("happened_at", days_ago(15)),
+                ("note", String::new()),
+            ],
+        )
+        .await;
+    assert_eq!(blocked_transfer.status(), StatusCode::BAD_REQUEST);
+
+    let allowed_bill = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", cash.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "10".into()),
+                ("category", "还款回归消费".into()),
+                ("note", "两周内允许".into()),
+                ("happened_at", days_ago(13)),
+            ],
+        )
+        .await;
+    assert_eq!(allowed_bill.status(), StatusCode::OK);
+
+    // 调整为 30 天：25 天前允许，35 天前仍拦截。
+    assert_eq!(
+        app.post("/settings/time-lock", &[("entry_time_lock_days", "30".into())])
+            .await
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    let allowed_25 = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", cash.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "12".into()),
+                ("category", "还款回归消费".into()),
+                ("note", "25天前".into()),
+                ("happened_at", days_ago(25)),
+            ],
+        )
+        .await;
+    assert_eq!(allowed_25.status(), StatusCode::OK);
+    let old_bill_id = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+
+    let blocked_35 = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", cash.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "12".into()),
+                ("category", "还款回归消费".into()),
+                ("note", "35天前".into()),
+                ("happened_at", days_ago(35)),
+            ],
+        )
+        .await;
+    assert_eq!(blocked_35.status(), StatusCode::BAD_REQUEST);
+
+    // 调回 14 天后：不改时间地编辑 25 天前的历史账单必须放行，但改其时间为 26 天前须拦截。
+    assert_eq!(
+        app.post("/settings/time-lock", &[("entry_time_lock_days", "14".into())])
+            .await
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    let edit_keep_time = app
+        .post(
+            &format!("/bills/{old_bill_id}/edit"),
+            &[
+                ("account_id", cash.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "12".into()),
+                ("category", "还款回归消费".into()),
+                ("note", "只改备注".into()),
+                ("happened_at", days_ago(25)),
+            ],
+        )
+        .await;
+    assert_eq!(edit_keep_time.status(), StatusCode::SEE_OTHER);
+
+    let edit_older_time = app
+        .post(
+            &format!("/bills/{old_bill_id}/edit"),
+            &[
+                ("account_id", cash.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "12".into()),
+                ("category", "还款回归消费".into()),
+                ("note", "改更早时间".into()),
+                ("happened_at", days_ago(26)),
+            ],
+        )
+        .await;
+    assert_eq!(edit_older_time.status(), StatusCode::BAD_REQUEST);
+
+    // 设为 0 关闭锁定：90 天前允许。
+    assert_eq!(
+        app.post("/settings/time-lock", &[("entry_time_lock_days", "0".into())])
+            .await
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    let allowed_90 = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", cash.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "15".into()),
+                ("category", "还款回归消费".into()),
+                ("note", "关闭锁定".into()),
+                ("happened_at", days_ago(90)),
+            ],
+        )
+        .await;
+    assert_eq!(allowed_90.status(), StatusCode::OK);
 }

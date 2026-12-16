@@ -156,13 +156,37 @@
 <script>
 (() => {
   const input = document.getElementById('native-repayment-amount');
-  if (!input) return;
-  document.querySelectorAll('[data-fill-native-amount]').forEach(button => {
-    button.addEventListener('click', () => {
-      input.value = button.dataset.fillNativeAmount || '';
-      input.focus();
+  if (input) {
+    document.querySelectorAll('[data-fill-native-amount]').forEach(button => {
+      button.addEventListener('click', () => {
+        input.value = button.dataset.fillNativeAmount || '';
+        input.focus();
+      });
     });
-  });
+  }
+  const lockDays = {{ entry_time_lock_days }};
+  const utcValue = date => {
+    const pad = n => String(n).padStart(2, '0');
+    return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
+  };
+  const timeInputs = Array.from(document.querySelectorAll('form[action="/repayments"] input[name="happened_at"]'));
+  const syncAll = () => {
+    const now = new Date();
+    const nowStr = utcValue(now);
+    const minStr = lockDays > 0 ? utcValue(new Date(now.getTime() - lockDays * 86400 * 1000)) : '';
+    for (const field of timeInputs) {
+      field.max = nowStr;
+      if (minStr) field.min = minStr;
+      if (field.dataset.userEdited !== 'true') field.value = nowStr;
+    }
+  };
+  for (const field of timeInputs) {
+    ['input', 'change'].forEach(name => field.addEventListener(name, event => {
+      if (event.isTrusted) field.dataset.userEdited = 'true';
+    }));
+    field.form?.addEventListener('submit', syncAll);
+  }
+  syncAll();
 })();
 </script>
 {% endblock %}

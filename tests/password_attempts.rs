@@ -195,6 +195,9 @@ impl TestApp {
     async fn create_bill(&self) {
         let account = self.scalar("SELECT MIN(id) AS value FROM accounts").await;
         let account = account.to_string();
+        let happened_at = (chrono::Utc::now() - chrono::Duration::minutes(5))
+            .format("%Y-%m-%dT%H:%M")
+            .to_string();
         let response = self
             .post(
                 "/bills",
@@ -204,7 +207,7 @@ impl TestApp {
                     ("amount", "123.45"),
                     ("category", "工资"),
                     ("note", BILL_NOTE),
-                    ("happened_at", "2026-10-10T08:00"),
+                    ("happened_at", &happened_at),
                 ],
                 Some(&self.cookie),
             )

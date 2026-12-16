@@ -80,14 +80,27 @@ impl TestApp {
             .next()
             .unwrap()
             .to_owned();
-        Self {
+        let app = Self {
             child,
             directory,
             db: Database::connect(&database_url).await.unwrap(),
             client,
             url,
             cookie,
-        }
+        };
+        assert_eq!(
+            app.post(
+                "/settings/time-lock",
+                &std::collections::HashMap::from([(
+                    "entry_time_lock_days".to_owned(),
+                    "0".to_owned(),
+                )]),
+            )
+            .await
+            .status(),
+            StatusCode::SEE_OTHER
+        );
+        app
     }
 
     async fn get(&self, path: &str) -> Response {

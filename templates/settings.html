@@ -5,13 +5,51 @@
 
 <section class="bg-white rounded-lg border border-gray-200 p-4 mb-5">
   <h2 class="font-medium">默认货币</h2>
-  <form method="post" action="/settings/currency" class="flex flex-wrap gap-2">
+  <form method="post" action="/settings/currency" class="flex flex-wrap gap-2 mt-2">
     <select name="default_currency" class="flex-1 min-w-48 border border-gray-300 rounded px-3 py-1.5 text-sm bg-white">
       {% for c in currencies %}<option value="{{ c.code }}" {% if c.code == default_currency %}selected{% endif %}>{{ c.code }} · {{ c.name }}</option>{% endfor %}
     </select>
     <button class="bg-blue-600 text-white text-sm px-3 py-1.5 rounded hover:bg-blue-700">保存默认货币</button>
   </form>
 </section>
+
+<section class="bg-white rounded-lg border border-gray-200 p-4 mb-5">
+  <h2 class="font-medium">记账时间锁定</h2>
+  <p class="text-sm text-gray-500 mt-1 mb-3">防止记账时误选过早的日期。默认允许回溯 14 天（2 周），填 0 表示关闭限制。</p>
+  <form method="post" action="/settings/time-lock" class="flex flex-wrap items-center gap-2">
+    <select id="time-lock-preset" aria-label="快捷范围" class="border border-gray-300 rounded px-3 py-1.5 text-sm bg-white">
+      <option value="0" {% if entry_time_lock_days == 0 %}selected{% endif %}>关闭（不限制）</option>
+      <option value="3" {% if entry_time_lock_days == 3 %}selected{% endif %}>3 天</option>
+      <option value="7" {% if entry_time_lock_days == 7 %}selected{% endif %}>1 周（7 天）</option>
+      <option value="14" {% if entry_time_lock_days == 14 %}selected{% endif %}>2 周（14 天，默认）</option>
+      <option value="30" {% if entry_time_lock_days == 30 %}selected{% endif %}>1 个月（30 天）</option>
+      <option value="90" {% if entry_time_lock_days == 90 %}selected{% endif %}>3 个月（90 天）</option>
+      <option value="180" {% if entry_time_lock_days == 180 %}selected{% endif %}>6 个月（180 天）</option>
+      <option value="365" {% if entry_time_lock_days == 365 %}selected{% endif %}>1 年（365 天）</option>
+      <option value="custom" {% if entry_time_lock_days != 0 && entry_time_lock_days != 3 && entry_time_lock_days != 7 && entry_time_lock_days != 14 && entry_time_lock_days != 30 && entry_time_lock_days != 90 && entry_time_lock_days != 180 && entry_time_lock_days != 365 %}selected{% endif %}>自定义天数</option>
+    </select>
+    <label class="inline-flex items-center gap-1.5 text-sm text-gray-600">
+      <input id="time-lock-days" name="entry_time_lock_days" type="number" min="0" max="36500" step="1" required value="{{ entry_time_lock_days }}" class="w-24 border border-gray-300 rounded px-3 py-1.5 font-mono text-sm">
+      <span>天</span>
+    </label>
+    <button class="bg-blue-600 text-white text-sm px-3 py-1.5 rounded hover:bg-blue-700">保存时间锁定</button>
+  </form>
+</section>
+<script>
+(() => {
+  const preset = document.getElementById('time-lock-preset');
+  const days = document.getElementById('time-lock-days');
+  if (!preset || !days) return;
+  const presets = new Set(['0', '3', '7', '14', '30', '90', '180', '365']);
+  preset.addEventListener('change', () => {
+    if (preset.value !== 'custom') days.value = preset.value;
+    else days.focus();
+  });
+  days.addEventListener('input', () => {
+    preset.value = presets.has(days.value.trim()) ? days.value.trim() : 'custom';
+  });
+})();
+</script>
 
 <section class="bg-white rounded-lg border border-gray-200 p-4 mb-5">
   <h2 class="font-medium">网站页脚</h2>

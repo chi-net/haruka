@@ -608,7 +608,7 @@ pub async fn create(
     let _guard = state.balance_writes.lock().await;
     let happened_at = NaiveDateTime::parse_from_str(form.happened_at.trim(), TIME_FMT)
         .map_err(|_| bad_request("时间格式不正确（使用 UTC）"))?;
-    super::validate_occurred_at(happened_at)?;
+    super::validate_entry_time_lock(&state.db, happened_at).await?;
     let tx = state.db.begin().await.map_err(err500)?;
     let from = account::Entity::find_by_id(form.from_account_id)
         .one(&tx)
@@ -862,6 +862,7 @@ struct NewTemplate {
     plans: Vec<PlanOption>,
     happened_at: String,
     first_due_date: String,
+    entry_time_lock_days: i32,
 }
 pub async fn new_form(
     State(state): State<AppState>,
@@ -928,6 +929,7 @@ pub async fn new_form(
         plans: Vec::new(),
         happened_at: chrono::Utc::now().format(TIME_FMT).to_string(),
         first_due_date: (time_zone.today() + chrono::Months::new(1)).to_string(),
+        entry_time_lock_days: super::entry_time_lock_days(&tx).await?,
     };
     if let Some(target) = selected {
         page.selected_id = target.id;
