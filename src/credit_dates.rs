@@ -22,8 +22,9 @@ impl BillingCutoff {
             "current_cycle" => Ok(Self::CurrentCycle),
             "cutoff_time" => {
                 let raw = cutoff_time.trim();
-                let time = NaiveTime::parse_from_str(raw, "%H:%M")
-                    .map_err(|_| "账单日割接时间格式不正确（请使用 HH:MM，例如 17:00）".to_string())?;
+                let time = NaiveTime::parse_from_str(raw, "%H:%M").map_err(|_| {
+                    "账单日割接时间格式不正确（请使用 HH:MM，例如 17:00）".to_string()
+                })?;
                 Ok(Self::CutoffTime(time))
             }
             _ => Err("账单日割接方式无效".into()),
@@ -303,11 +304,7 @@ mod tests {
         posted: NaiveDate,
         detail: Option<&account_detail::Model>,
     ) -> Result<(NaiveDate, NaiveDate), String> {
-        statement_dates_at(
-            posted.and_hms_opt(12, 0, 0).unwrap(),
-            "credit_card",
-            detail,
-        )
+        statement_dates_at(posted.and_hms_opt(12, 0, 0).unwrap(), "credit_card", detail)
     }
 
     #[test]

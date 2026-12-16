@@ -327,9 +327,7 @@ async fn save_account_detail<C: ConnectionTrait>(
         return Ok(());
     }
     let (cutoff_mode, cutoff_time) = if matches!(kind, "credit_card" | "credit_service") {
-        cutoff
-            .unwrap_or(BillingCutoff::NextCycle)
-            .as_storage()
+        cutoff.unwrap_or(BillingCutoff::NextCycle).as_storage()
     } else {
         ("", String::new())
     };
@@ -1481,7 +1479,11 @@ pub async fn edit_form(
             let (mode, time) = resolved.as_storage();
             (
                 mode.to_string(),
-                if time.is_empty() { "17:00".into() } else { time },
+                if time.is_empty() {
+                    "17:00".into()
+                } else {
+                    time
+                },
             )
         } else {
             ("next_cycle".into(), "17:00".into())

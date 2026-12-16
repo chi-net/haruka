@@ -95,9 +95,13 @@ impl App {
             cookie,
         };
         assert_eq!(
-            app.post("/settings/time-lock", &[("entry_time_lock_days", "0")], None)
-                .await
-                .status(),
+            app.post(
+                "/settings/time-lock",
+                &[("entry_time_lock_days", "0")],
+                None
+            )
+            .await
+            .status(),
             StatusCode::SEE_OTHER
         );
         app

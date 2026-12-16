@@ -85,9 +85,7 @@ pub(crate) fn validate_occurred_at_with_lock(
         if value < earliest {
             return Err((
                 StatusCode::BAD_REQUEST,
-                format!(
-                    "时间不能早于当前时间前 {lock_days} 天（防误填锁定，可在设置中调整）"
-                ),
+                format!("时间不能早于当前时间前 {lock_days} 天（防误填锁定，可在设置中调整）"),
             ));
         }
     }

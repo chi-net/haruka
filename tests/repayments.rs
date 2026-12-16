@@ -22,9 +22,12 @@ impl TestApp {
     async fn start() -> Self {
         let app = Self::start_with_default_lock().await;
         assert_eq!(
-            app.post("/settings/time-lock", &[("entry_time_lock_days", "0".into())])
-                .await
-                .status(),
+            app.post(
+                "/settings/time-lock",
+                &[("entry_time_lock_days", "0".into())]
+            )
+            .await
+            .status(),
             StatusCode::SEE_OTHER
         );
         app
@@ -1287,7 +1290,8 @@ async fn credit_service_custom_repayment_covers_billed_installment_and_unbilled_
 }
 
 #[tokio::test]
-async fn custom_repayment_settles_multiple_billed_installments_sequentially_and_shows_paid_progress() {
+async fn custom_repayment_settles_multiple_billed_installments_sequentially_and_shows_paid_progress(
+) {
     use chrono::Datelike;
 
     let app = TestApp::start().await;
@@ -1439,9 +1443,7 @@ async fn ordinary_unbilled_refund_does_not_reduce_prior_billed_statement() {
         .status(),
         StatusCode::OK
     );
-    let unbilled_bill = app
-        .scalar("SELECT MAX(id) AS value FROM bills")
-        .await;
+    let unbilled_bill = app.scalar("SELECT MAX(id) AS value FROM bills").await;
     assert_eq!(
         app.post(
             &format!("/bills/{unbilled_bill}/refund"),
@@ -1552,10 +1554,7 @@ async fn installment_amount_edit_enforces_credit_limit_and_credit_service_zero_c
         ("plan_id", plan.to_string()),
         ("remaining_cents", "90000".into()),
     ]);
-    assert_eq!(
-        app.post("/repayments", &all).await.status(),
-        StatusCode::OK
-    );
+    assert_eq!(app.post("/repayments", &all).await.status(), StatusCode::OK);
     assert_eq!(app.balance(service).await, "CNY 0.00");
     assert_eq!(
         app.post(
@@ -1747,7 +1746,8 @@ async fn billing_cutoff_modes_configure_and_split_billed_and_unbilled_accurately
 }
 
 #[tokio::test]
-async fn savings_switch_account_transfers_frozen_funds_and_accounts_page_shows_available_and_total() {
+async fn savings_switch_account_transfers_frozen_funds_and_accounts_page_shows_available_and_total()
+{
     let app = TestApp::start().await;
     let acc_a = app.asset_account("CNY").await;
     let acc_b = app.asset_account("CNY").await;
@@ -1864,7 +1864,10 @@ async fn savings_switch_account_transfers_frozen_funds_and_accounts_page_shows_a
             .status(),
         StatusCode::BAD_REQUEST
     );
-    assert_eq!(app.scalar("SELECT COUNT(*) AS value FROM transfers").await, 0);
+    assert_eq!(
+        app.scalar("SELECT COUNT(*) AS value FROM transfers").await,
+        0
+    );
 
     // 切换 P1（已冻结 60，目标 100）到同币种账户 acc_b：自动转账 60，且不会误判目标达成。
     assert_eq!(
@@ -1873,15 +1876,22 @@ async fn savings_switch_account_transfers_frozen_funds_and_accounts_page_shows_a
             .status(),
         StatusCode::SEE_OTHER
     );
-    assert_eq!(app.scalar("SELECT COUNT(*) AS value FROM transfers").await, 1);
     assert_eq!(
-        app.text(&format!("SELECT status AS value FROM savings_projects WHERE id = {p1}"))
-            .await,
+        app.scalar("SELECT COUNT(*) AS value FROM transfers").await,
+        1
+    );
+    assert_eq!(
+        app.text(&format!(
+            "SELECT status AS value FROM savings_projects WHERE id = {p1}"
+        ))
+        .await,
         "active"
     );
     assert_eq!(
-        app.scalar(&format!("SELECT account_id AS value FROM savings_projects WHERE id = {p1}"))
-            .await,
+        app.scalar(&format!(
+            "SELECT account_id AS value FROM savings_projects WHERE id = {p1}"
+        ))
+        .await,
         acc_b
     );
 
@@ -2002,10 +2012,15 @@ async fn savings_switch_account_transfers_frozen_funds_and_accounts_page_shows_a
         .status(),
         StatusCode::SEE_OTHER
     );
-    assert_eq!(app.scalar("SELECT COUNT(*) AS value FROM transfers").await, 1);
     assert_eq!(
-        app.scalar(&format!("SELECT account_id AS value FROM savings_projects WHERE id = {p3}"))
-            .await,
+        app.scalar("SELECT COUNT(*) AS value FROM transfers").await,
+        1
+    );
+    assert_eq!(
+        app.scalar(&format!(
+            "SELECT account_id AS value FROM savings_projects WHERE id = {p3}"
+        ))
+        .await,
         acc_b
     );
 }
@@ -2022,7 +2037,11 @@ async fn entry_time_lock_defaults_to_two_weeks_and_is_configurable() {
     assert!(settings_html.contains("value=\"14\""));
 
     let now = chrono::Utc::now();
-    let days_ago = |d: i64| (now - chrono::Duration::days(d)).format("%Y-%m-%dT%H:%M").to_string();
+    let days_ago = |d: i64| {
+        (now - chrono::Duration::days(d))
+            .format("%Y-%m-%dT%H:%M")
+            .to_string()
+    };
 
     // 默认 14 天锁定：15 天前的消费和转账都被拦截，13 天前允许。
     let blocked_bill = app
@@ -2071,9 +2090,12 @@ async fn entry_time_lock_defaults_to_two_weeks_and_is_configurable() {
 
     // 调整为 30 天：25 天前允许，35 天前仍拦截。
     assert_eq!(
-        app.post("/settings/time-lock", &[("entry_time_lock_days", "30".into())])
-            .await
-            .status(),
+        app.post(
+            "/settings/time-lock",
+            &[("entry_time_lock_days", "30".into())]
+        )
+        .await
+        .status(),
         StatusCode::SEE_OTHER
     );
     let allowed_25 = app
@@ -2109,9 +2131,12 @@ async fn entry_time_lock_defaults_to_two_weeks_and_is_configurable() {
 
     // 调回 14 天后：不改时间地编辑 25 天前的历史账单必须放行，但改其时间为 26 天前须拦截。
     assert_eq!(
-        app.post("/settings/time-lock", &[("entry_time_lock_days", "14".into())])
-            .await
-            .status(),
+        app.post(
+            "/settings/time-lock",
+            &[("entry_time_lock_days", "14".into())]
+        )
+        .await
+        .status(),
         StatusCode::SEE_OTHER
     );
     let edit_keep_time = app
@@ -2146,9 +2171,12 @@ async fn entry_time_lock_defaults_to_two_weeks_and_is_configurable() {
 
     // 设为 0 关闭锁定：90 天前允许。
     assert_eq!(
-        app.post("/settings/time-lock", &[("entry_time_lock_days", "0".into())])
-            .await
-            .status(),
+        app.post(
+            "/settings/time-lock",
+            &[("entry_time_lock_days", "0".into())]
+        )
+        .await
+        .status(),
         StatusCode::SEE_OTHER
     );
     let allowed_90 = app

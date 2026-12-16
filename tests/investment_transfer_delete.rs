@@ -135,9 +135,12 @@ impl TestApp {
         .await;
         app.set_offset(app.source, 100_000).await;
         assert_eq!(
-            app.post("/settings/time-lock", &[("entry_time_lock_days", "0".into())])
-                .await
-                .status(),
+            app.post(
+                "/settings/time-lock",
+                &[("entry_time_lock_days", "0".into())]
+            )
+            .await
+            .status(),
             StatusCode::SEE_OTHER
         );
         app

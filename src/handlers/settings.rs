@@ -170,7 +170,9 @@ pub async fn update_time_lock(
     Form(form): Form<TimeLockFormData>,
 ) -> HandlerResult<Redirect> {
     if !(0..=super::MAX_ENTRY_TIME_LOCK_DAYS).contains(&form.entry_time_lock_days) {
-        return Err(bad_request("时间锁定天数须在 0 到 36500 之间（0 表示不限制）"));
+        return Err(bad_request(
+            "时间锁定天数须在 0 到 36500 之间（0 表示不限制）",
+        ));
     }
     preference::ActiveModel {
         id: Set(1),

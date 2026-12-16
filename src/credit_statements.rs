@@ -628,9 +628,8 @@ pub(crate) fn calculate(
             });
         }
     }
-    unpaid_due_installments.sort_unstable_by_key(|item| {
-        (item.due_date, item.plan_id, item.sequence, item.item_id)
-    });
+    unpaid_due_installments
+        .sort_unstable_by_key(|item| (item.due_date, item.plan_id, item.sequence, item.item_id));
 
     // 同一 UTC 时间使用固定来源顺序和主键，数据库返回顺序不影响 FIFO。
     let billing_cutoff = BillingCutoff::resolve(&account.kind, detail)?;
@@ -1399,7 +1398,10 @@ mod tests {
         let expected = f.calculate("2026-10-10").unwrap();
         f.bills.reverse();
         assert_eq!(f.calculate("2026-10-10").unwrap(), expected);
-        assert_eq!(expected.due, vec![due_with_paid("2026-10-28", 30000, 5000, 0, 0)]);
+        assert_eq!(
+            expected.due,
+            vec![due_with_paid("2026-10-28", 30000, 5000, 0, 0)]
+        );
     }
 
     #[test]
@@ -1729,10 +1731,7 @@ mod tests {
         assert_eq!(stmt.unbilled, 70956);
         assert_eq!(stmt.unbilled_installment, 22854);
         assert_eq!(stmt.installment_principal, 45707);
-        assert_eq!(
-            stmt.next_installment,
-            Some(due("2027-01-20", 0, 22854))
-        );
+        assert_eq!(stmt.next_installment, Some(due("2027-01-20", 0, 22854)));
         assert_eq!(stmt.unbilled + stmt.installment_principal, 116663);
         assert!(stmt.ordinary_settled_installment_items.contains(&1));
         assert!(stmt.ordinary_installment_remaining.is_empty());

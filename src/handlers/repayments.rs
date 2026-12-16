@@ -177,7 +177,8 @@ fn max_custom_repayment_cents(
         add(total, crypto::decrypt_cents(dek, &item.total))
     })?;
     let bill_cap = add(add(due_total, statement.unbilled)?, pending_total)?;
-    let full = allocate_custom_repayment(bill_cap, due_ordinary, due_items, pending_items, true, dek)?;
+    let full =
+        allocate_custom_repayment(bill_cap, due_ordinary, due_items, pending_items, true, dek)?;
     if full.credit_delta <= actual_debt {
         return Ok(bill_cap);
     }
@@ -341,9 +342,7 @@ impl Snapshot {
         let due_installment = statement
             .due_installment_total()
             .map_err(|error| bad_request(&error))?;
-        let due_total = statement
-            .due_total()
-            .map_err(|error| bad_request(&error))?;
+        let due_total = statement.due_total().map_err(|error| bad_request(&error))?;
         let unbilled_ordinary = statement.unbilled;
         let unbilled_installment = statement.unbilled_installment;
         let unbilled_total = statement
@@ -356,13 +355,8 @@ impl Snapshot {
         let overpayment = balance.max(0);
         let (due_items, pending_items) =
             self.eligible_installment_items(account, detail, dek, time_zone)?;
-        let max_custom = max_custom_repayment_cents(
-            &statement,
-            actual_debt,
-            &due_items,
-            &pending_items,
-            dek,
-        )?;
+        let max_custom =
+            max_custom_repayment_cents(&statement, actual_debt, &due_items, &pending_items, dek)?;
         let refunds = RefundContext::new(dek, &self.bills).map_err(|error| bad_request(&error))?;
         let mut plans = Vec::new();
         for plan in self

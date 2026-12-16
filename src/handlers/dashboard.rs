@@ -69,13 +69,7 @@ struct InvestmentSummary {
     excluded_fund_count: usize,
 }
 
-const ACCOUNT_GROUP_ORDER: &[&str] = &[
-    "payment",
-    "bank",
-    "stored_value",
-    "investment",
-    "other",
-];
+const ACCOUNT_GROUP_ORDER: &[&str] = &["payment", "bank", "stored_value", "investment", "other"];
 
 fn account_group_key(kind: &str) -> &'static str {
     match kind {
@@ -599,7 +593,8 @@ pub async fn show(
         let statement =
             credit_statements::calculate(account, detail, &ledger, &dek, time_zone, today)
                 .map_err(err500)?;
-        settled_installment_items.extend(statement.ordinary_settled_installment_items.iter().copied());
+        settled_installment_items
+            .extend(statement.ordinary_settled_installment_items.iter().copied());
         remaining_installment_items.extend(
             statement
                 .ordinary_installment_remaining
