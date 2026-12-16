@@ -2194,3 +2194,119 @@ async fn entry_time_lock_defaults_to_two_weeks_and_is_configurable() {
         .await;
     assert_eq!(allowed_90.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn dashboard_displays_net_liquid_and_without_installments_assets() {
+    let app = TestApp::start().await;
+    let cash = app.asset_account("CNY").await;
+    app.force_balance(cash, "10000").await;
+
+    // 攒钱冻结 2000，cash 可用变为 8000。
+    assert_eq!(
+        app.post(
+            "/savings",
+            &[
+                ("name", "旅行基金".into()),
+                ("kind", "fund".into()),
+                ("target_amount", "5000".into()),
+                ("account_id", cash.to_string()),
+                ("note", String::new()),
+                ("auto_enabled", "false".into()),
+                ("amount", String::new()),
+                ("cycle", "month".into()),
+                ("next_run_at", String::new()),
+                ("end_at", String::new()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    let project = app
+        .scalar("SELECT MAX(id) AS value FROM savings_projects")
+        .await;
+    assert_eq!(
+        app.post(
+            "/savings/deposit",
+            &[
+                ("project_id", project.to_string()),
+                ("amount", "2000".into())
+            ]
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+
+    // 投资分组 + 基金持仓 5000（从现金转入，避免覆盖估值）：计入净资产和不含分期资产，但不计入可流动资产。
+    app.force_balance(cash, "15000").await;
+    let _inv_root = app.account("investment", "CNY").await;
+    let fund = app
+        .scalar("SELECT MAX(id) AS value FROM accounts WHERE kind = 'investment_fund'")
+        .await;
+    assert_eq!(
+        app.post(
+            "/transfers",
+            &[
+                ("from_account_id", cash.to_string()),
+                ("to_account_id", fund.to_string()),
+                ("amount", "5000".into()),
+                ("to_amount", String::new()),
+                ("fee_rate", "0".into()),
+                ("note", "买入基金".into()),
+                (
+                    "happened_at",
+                    (chrono::Utc::now() - chrono::Duration::hours(2))
+                        .format("%Y-%m-%dT%H:%M")
+                        .to_string(),
+                ),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+
+    // 0 额信用卡存入 300 溢缴款：计入净资产、可流动资产和不含分期资产。
+    assert_eq!(
+        app.post(
+            "/accounts",
+            &[
+                ("name", "零额信用卡".into()),
+                ("account_kind", "credit_card".into()),
+                ("currency", "CNY".into()),
+                ("card_number", "6222000000009999".into()),
+                ("account_username", String::new()),
+                ("credit_limit", "0".into()),
+                ("billing_day", "1".into()),
+                ("repayment_day", "20".into()),
+                ("note", String::new()),
+                ("transfer_fee_rate", "0".into()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    let zero_card = app.scalar("SELECT MAX(id) AS value FROM accounts").await;
+    app.force_balance(zero_card, "300").await;
+
+    // 信贷服务：普通消费 500 + 3 期分期 1500（总负债 2000）。
+    let huabei = app.account("credit_service", "CNY").await;
+    app.bill(huabei, "500").await;
+    let first_due = chrono::Utc::now().date_naive() + chrono::Duration::days(15);
+    app.installment_bill(huabei, "1500", first_due).await;
+
+    // 期望：
+    // 净资产 = 10000 + 5000 + 300 - 2000 = 13300.00
+    // 可流动资产 = (10000 - 2000) + 300 = 8300.00
+    // 不含分期资产 = 13300 + 1500 = 14800.00
+    let html = app.get("/dashboard").await.text().await.unwrap();
+    assert!(html.contains("净资产"), "{html}");
+    assert!(html.contains("可流动资产"), "{html}");
+    assert!(html.contains("不含分期资产"), "{html}");
+    assert!(html.contains("CNY 13300.00"), "{html}");
+    assert!(html.contains("CNY 8300.00"), "{html}");
+    assert!(html.contains("CNY 14800.00"), "{html}");
+    assert!(html.contains("未还分期本金 CNY 1500.00"), "{html}");
+}

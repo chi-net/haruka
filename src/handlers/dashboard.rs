@@ -37,10 +37,9 @@ struct FundPreview {
 }
 
 struct AccountSummary {
+    id: i64,
     name: String,
-    kind: String,
     balance: String,
-    is_investment: bool,
     funds: Vec<FundPreview>,
     fund_count: usize,
     profit: String,
@@ -329,6 +328,10 @@ struct DashboardTemplate {
     credit_accounts: Vec<CreditAccountSummary>,
     auto_debit_warnings: Vec<AutoDebitWarning>,
     net_assets: String,
+    liquid_assets: String,
+    assets_without_installments: String,
+    installment_principal_total: String,
+    has_installment_principal: bool,
     total_income: String,
     total_expense: String,
     receivable: String,
@@ -354,6 +357,14 @@ struct DashboardSavings {
     progress: String,
     end_at: String,
     realized: bool,
+}
+
+fn liquid_balance(kind: &str, balance: i64, reserved: i64) -> i64 {
+    match kind {
+        "investment" => 0,
+        "credit_card" | "credit_service" => balance.max(0),
+        _ => balance.saturating_sub(reserved.max(0)).max(0),
+    }
 }
 
 fn account_kind_label(kind: &str) -> &'static str {
@@ -569,6 +580,7 @@ pub async fn show(
     };
     let account_balances = snapshot_balances(&accounts, &ledger, &dek)?;
     let mut statements = HashMap::new();
+    let mut installment_principals: HashMap<i64, i64> = HashMap::new();
     let mut settled_installment_items = HashSet::new();
     let mut remaining_installment_items: HashMap<i64, i64> = HashMap::new();
     for account in accounts.iter().filter(|account| {
@@ -593,6 +605,9 @@ pub async fn show(
         let statement =
             credit_statements::calculate(account, detail, &ledger, &dek, time_zone, today)
                 .map_err(err500)?;
+        if statement.installment_principal > 0 {
+            installment_principals.insert(account.id, statement.installment_principal);
+        }
         settled_installment_items
             .extend(statement.ordinary_settled_installment_items.iter().copied());
         remaining_installment_items.extend(
@@ -668,7 +683,22 @@ pub async fn show(
             days_since: fund.days_since,
         })
         .collect();
+    let savings = savings_project::Entity::find()
+        .order_by_asc(savings_project::Column::Id)
+        .all(&state.db)
+        .await
+        .map_err(err500)?;
+    let mut reserved_by_account: HashMap<i64, i64> = HashMap::new();
+    for project in &savings {
+        let reserved = super::savings::saved_amount(project, &dek);
+        if reserved > 0 {
+            let entry = reserved_by_account.entry(project.account_id).or_default();
+            *entry = entry.saturating_add(reserved);
+        }
+    }
     let mut net_assets = 0i64;
+    let mut liquid_assets = 0i64;
+    let mut total_installment_principal = 0i64;
     let mut grouped_accounts: HashMap<&'static str, Vec<AccountSummary>> = HashMap::new();
     let mut group_subtotals: HashMap<&'static str, i64> = HashMap::new();
     let mut credit_accounts = Vec::new();
@@ -683,6 +713,29 @@ pub async fn show(
         net_assets = net_assets
             .checked_add(converted)
             .ok_or_else(|| err500("资产金额超出范围"))?;
+        let reserved = reserved_by_account.get(&account.id).copied().unwrap_or(0);
+        let liquid_native = liquid_balance(&account.kind, balance, reserved);
+        if liquid_native > 0 {
+            let converted_liquid = rates
+                .convert(liquid_native, &account.currency)
+                .map_err(err500)?;
+            liquid_assets = liquid_assets
+                .checked_add(converted_liquid)
+                .ok_or_else(|| err500("资产金额超出范围"))?;
+        }
+        let installment_principal = installment_principals
+            .get(&account.id)
+            .copied()
+            .unwrap_or(0)
+            .max(0);
+        if installment_principal > 0 {
+            let converted_principal = rates
+                .convert(installment_principal, &account.currency)
+                .map_err(err500)?;
+            total_installment_principal = total_installment_principal
+                .checked_add(converted_principal)
+                .ok_or_else(|| err500("资产金额超出范围"))?;
+        }
         let name = account_names.get(&account.id).cloned().unwrap_or_default();
         if matches!(account.kind.as_str(), "credit_card" | "credit_service") {
             if balance == 0 {
@@ -697,10 +750,9 @@ pub async fn show(
                     &mut group_subtotals,
                     "bank",
                     AccountSummary {
+                        id: account.id,
                         name: format!("{name}（信用卡）"),
-                        kind: account_kind_label("bank").into(),
                         balance: currency::format(balance, &account.currency),
-                        is_investment: false,
                         funds: Vec::new(),
                         fund_count: 0,
                         profit: String::new(),
@@ -742,10 +794,9 @@ pub async fn show(
                 &mut group_subtotals,
                 &account.kind,
                 AccountSummary {
+                    id: account.id,
                     name,
-                    kind: account_kind_label(&account.kind).into(),
                     balance: currency::format(balance, &account.currency),
-                    is_investment: true,
                     funds: summary.funds,
                     fund_count,
                     profit: summary.profit,
@@ -763,10 +814,9 @@ pub async fn show(
                 &mut group_subtotals,
                 &account.kind,
                 AccountSummary {
+                    id: account.id,
                     name,
-                    kind: account_kind_label(&account.kind).into(),
                     balance: currency::format(balance, &account.currency),
-                    is_investment: false,
                     funds: Vec::new(),
                     fund_count: 0,
                     profit: String::new(),
@@ -1057,11 +1107,6 @@ pub async fn show(
             .ok_or_else(|| err500("报表金额超出范围"))?;
     }
     let budget_statuses = super::budgets::current_statuses(&state, &dek, time_zone).await?;
-    let savings = savings_project::Entity::find()
-        .order_by_asc(savings_project::Column::Id)
-        .all(&state.db)
-        .await
-        .map_err(err500)?;
     let savings_projects = savings
         .into_iter()
         .filter_map(|project| {
@@ -1092,11 +1137,24 @@ pub async fn show(
             })
         })
         .collect();
+    let assets_without_installments = net_assets
+        .checked_add(total_installment_principal)
+        .ok_or_else(|| err500("资产金额超出范围"))?;
     let html = DashboardTemplate {
         account_groups,
         credit_accounts,
         auto_debit_warnings,
         net_assets: currency::format(net_assets, &default_currency),
+        liquid_assets: currency::format(liquid_assets, &default_currency),
+        assets_without_installments: currency::format(
+            assets_without_installments,
+            &default_currency,
+        ),
+        installment_principal_total: currency::format(
+            total_installment_principal,
+            &default_currency,
+        ),
+        has_installment_principal: total_installment_principal > 0,
         total_income: currency::format(total_income, &default_currency),
         total_expense: currency::format(total_expense, &default_currency),
         receivable: currency::format(receivable, &default_currency),
@@ -1251,5 +1309,16 @@ mod tests {
         .unwrap();
         assert!(!unknown.has_profit);
         assert_eq!(unknown.profit, "—");
+    }
+
+    #[test]
+    fn liquid_balance_excludes_investments_savings_freeze_and_credit_debt() {
+        assert_eq!(liquid_balance("bank", 1_000_000, 200_000), 800_000);
+        assert_eq!(liquid_balance("payment", 150_000, 200_000), 0);
+        assert_eq!(liquid_balance("stored_value", 50_000, 0), 50_000);
+        assert_eq!(liquid_balance("investment", 500_000, 0), 0);
+        assert_eq!(liquid_balance("credit_card", -120_000, 0), 0);
+        assert_eq!(liquid_balance("credit_card", 30_000, 0), 30_000);
+        assert_eq!(liquid_balance("credit_service", -80_000, 0), 0);
     }
 }
