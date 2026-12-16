@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     response::{Html, Redirect},
 };
-use chrono::{Duration, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate};
 use sea_orm::{EntityTrait, QueryOrder};
 use std::collections::{HashMap, HashSet};
 
@@ -333,7 +333,11 @@ struct DashboardTemplate {
     installment_principal_total: String,
     has_installment_principal: bool,
     total_income: String,
+    year_income: String,
+    month_income: String,
     total_expense: String,
+    year_expense: String,
+    month_expense: String,
     receivable: String,
     payable: String,
     subscription_items: Vec<SubscriptionOverviewRow>,
@@ -356,7 +360,6 @@ struct DashboardSavings {
     target: String,
     progress: String,
     end_at: String,
-    realized: bool,
 }
 
 fn liquid_balance(kind: &str, balance: i64, reserved: i64) -> i64 {
@@ -1085,6 +1088,10 @@ pub async fn show(
 
     let mut total_income = 0i64;
     let mut total_expense = 0i64;
+    let mut year_income = 0i64;
+    let mut year_expense = 0i64;
+    let mut month_income = 0i64;
+    let mut month_expense = 0i64;
     for bill in &bills {
         let native_amount = refunds.amount(&dek, bill);
         if native_amount == 0 {
@@ -1097,7 +1104,8 @@ pub async fn show(
         let amount = rates
             .convert(native_amount, bill_currency)
             .map_err(err500)?;
-        let target = if bill.kind == "income" {
+        let is_income = bill.kind == "income";
+        let target = if is_income {
             &mut total_income
         } else {
             &mut total_expense
@@ -1105,16 +1113,43 @@ pub async fn show(
         *target = target
             .checked_add(amount)
             .ok_or_else(|| err500("报表金额超出范围"))?;
+        let date = time_zone.date(bill.happened_at);
+        if date <= today && date.year() == today.year() {
+            let year_target = if is_income {
+                &mut year_income
+            } else {
+                &mut year_expense
+            };
+            *year_target = year_target
+                .checked_add(amount)
+                .ok_or_else(|| err500("报表金额超出范围"))?;
+            if date.month() == today.month() {
+                let month_target = if is_income {
+                    &mut month_income
+                } else {
+                    &mut month_expense
+                };
+                *month_target = month_target
+                    .checked_add(amount)
+                    .ok_or_else(|| err500("报表金额超出范围"))?;
+            }
+        }
     }
     let budget_statuses = super::budgets::current_statuses(&state, &dek, time_zone).await?;
     let savings_projects = savings
         .into_iter()
         .filter_map(|project| {
+            if project.status == "realized" {
+                return None;
+            }
             let account = accounts
                 .iter()
                 .find(|account| account.id == project.account_id)?;
             let saved = crypto::decrypt_cents(&dek, &project.saved_amount).max(0);
             let target = crypto::decrypt_cents(&dek, &project.target_amount);
+            if target > 0 && saved >= target {
+                return None;
+            }
             let progress = if target > 0 {
                 format!(
                     "{}%",
@@ -1133,7 +1168,6 @@ pub async fn show(
                     .end_at
                     .map(|at| at.format(TIME_FMT).to_string())
                     .unwrap_or_default(),
-                realized: project.status == "realized",
             })
         })
         .collect();
@@ -1156,7 +1190,11 @@ pub async fn show(
         ),
         has_installment_principal: total_installment_principal > 0,
         total_income: currency::format(total_income, &default_currency),
+        year_income: currency::format(year_income, &default_currency),
+        month_income: currency::format(month_income, &default_currency),
         total_expense: currency::format(total_expense, &default_currency),
+        year_expense: currency::format(year_expense, &default_currency),
+        month_expense: currency::format(month_expense, &default_currency),
         receivable: currency::format(receivable, &default_currency),
         payable: currency::format(payable, &default_currency),
         subscription_items,

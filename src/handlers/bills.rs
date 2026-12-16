@@ -5,7 +5,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
     Form, Json,
 };
-use chrono::{Datelike, NaiveDateTime};
+use chrono::{Datelike, Duration, NaiveDateTime};
 use rust_decimal::{prelude::ToPrimitive, Decimal};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder,
@@ -58,9 +58,13 @@ pub(crate) struct LedgerRow {
 }
 
 #[derive(Default)]
-struct MonthSummary {
-    income: i64,
-    expense: i64,
+struct PeriodSummary {
+    month_income: i64,
+    month_expense: i64,
+    week_income: i64,
+    week_expense: i64,
+    day_income: i64,
+    day_expense: i64,
     food_expense: i64,
 }
 
@@ -89,6 +93,10 @@ struct BillsTemplate {
     records: Vec<LedgerRow>,
     month_income: String,
     month_expense: String,
+    week_income: String,
+    week_expense: String,
+    day_income: String,
+    day_expense: String,
     engel_coefficient: String,
     search_mode: String,
     start_date: String,
@@ -583,7 +591,7 @@ async fn ledger_rows(
     dek: &crypto::Dek,
     time_zone: super::ClientTimeZone,
     private_mode: bool,
-    mut monthly_summary: Option<&mut MonthSummary>,
+    mut period_summary: Option<&mut PeriodSummary>,
 ) -> HandlerResult<Vec<LedgerRow>> {
     let accounts = account::Entity::find()
         .all(&state.db)
@@ -663,13 +671,18 @@ async fn ledger_rows(
         .collect();
     let refunds = super::refunds::RefundTotals::new(dek, &bills);
 
+    let week_start = today - Duration::days(i64::from(today.weekday().num_days_from_monday()));
     let mut rows = Vec::new();
     for bill in bills {
         let visible = bill.is_private == private_mode;
-        let summarize = monthly_summary.is_some() && (!private_mode || bill.is_private) && {
-            let date = time_zone.date(bill.happened_at);
-            date <= today && date.year() == today.year() && date.month() == today.month()
-        };
+        let date = time_zone.date(bill.happened_at);
+        let in_month =
+            date <= today && date.year() == today.year() && date.month() == today.month();
+        let in_week = date <= today && date >= week_start;
+        let in_day = date == today;
+        let summarize = period_summary.is_some()
+            && (!private_mode || bill.is_private)
+            && (in_month || in_week || in_day);
         if !visible && !summarize {
             continue;
         }
@@ -683,18 +696,40 @@ async fn ledger_rows(
             .convert(refunds.amount(dek, &bill), bill_currency)
             .map_err(err500)?;
         if summarize {
-            if let Some(summary) = monthly_summary.as_deref_mut() {
-                let total = if incoming {
-                    &mut summary.income
-                } else {
-                    &mut summary.expense
-                };
-                *total = total
-                    .checked_add(converted)
-                    .ok_or_else(|| err500("汇总金额超出范围"))?;
-                if !incoming && bill.is_food {
-                    summary.food_expense = summary
-                        .food_expense
+            if let Some(summary) = period_summary.as_deref_mut() {
+                if in_month {
+                    let total = if incoming {
+                        &mut summary.month_income
+                    } else {
+                        &mut summary.month_expense
+                    };
+                    *total = total
+                        .checked_add(converted)
+                        .ok_or_else(|| err500("汇总金额超出范围"))?;
+                    if !incoming && bill.is_food {
+                        summary.food_expense = summary
+                            .food_expense
+                            .checked_add(converted)
+                            .ok_or_else(|| err500("汇总金额超出范围"))?;
+                    }
+                }
+                if in_week {
+                    let total = if incoming {
+                        &mut summary.week_income
+                    } else {
+                        &mut summary.week_expense
+                    };
+                    *total = total
+                        .checked_add(converted)
+                        .ok_or_else(|| err500("汇总金额超出范围"))?;
+                }
+                if in_day {
+                    let total = if incoming {
+                        &mut summary.day_income
+                    } else {
+                        &mut summary.day_expense
+                    };
+                    *total = total
                         .checked_add(converted)
                         .ok_or_else(|| err500("汇总金额超出范围"))?;
                 }
@@ -1175,12 +1210,16 @@ async fn render_list(
     let filter = LedgerFilter::from_query(&query, time_zone)?;
     let has_filters = filter.is_active();
     let default_currency = currency::default_currency(state).await.map_err(err500)?;
-    let mut summary = MonthSummary::default();
+    let mut summary = PeriodSummary::default();
     let mut all_records =
         ledger_rows(state, dek, time_zone, private_mode, Some(&mut summary)).await?;
-    let MonthSummary {
-        income: month_income,
-        expense: month_expense,
+    let PeriodSummary {
+        month_income,
+        month_expense,
+        week_income,
+        week_expense,
+        day_income,
+        day_expense,
         food_expense,
     } = summary;
     let engel_coefficient = if month_expense == 0 {
@@ -1231,6 +1270,10 @@ async fn render_list(
         records,
         month_income: currency::format(month_income, &default_currency),
         month_expense: currency::format(month_expense, &default_currency),
+        week_income: currency::format(week_income, &default_currency),
+        week_expense: currency::format(week_expense, &default_currency),
+        day_income: currency::format(day_income, &default_currency),
+        day_expense: currency::format(day_expense, &default_currency),
         engel_coefficient,
         search_mode: if query.mode == "or" { "or" } else { "and" }.into(),
         start_date: query.start_date.clone(),

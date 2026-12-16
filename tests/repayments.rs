@@ -2310,3 +2310,111 @@ async fn dashboard_displays_net_liquid_and_without_installments_assets() {
     assert!(html.contains("CNY 14800.00"), "{html}");
     assert!(html.contains("未还分期本金 CNY 1500.00"), "{html}");
 }
+
+#[tokio::test]
+async fn dashboard_hides_completed_savings_and_shows_period_totals_with_bills_summary() {
+    let app = TestApp::start().await;
+    let cash = app.asset_account("CNY").await;
+    app.force_balance(cash, "5000").await;
+
+    // 新建一个未完成攒钱项目（目标 500，存 100）和一个已攒满项目（目标 200，存 200）。
+    for (name, target, deposit) in [("进行中目标", "500", "100"), ("已攒完目标", "200", "200")]
+    {
+        assert_eq!(
+            app.post(
+                "/savings",
+                &[
+                    ("name", name.into()),
+                    ("kind", "fund".into()),
+                    ("target_amount", target.into()),
+                    ("account_id", cash.to_string()),
+                    ("note", String::new()),
+                    ("auto_enabled", "false".into()),
+                    ("amount", String::new()),
+                    ("cycle", "month".into()),
+                    ("next_run_at", String::new()),
+                    ("end_at", String::new()),
+                ],
+            )
+            .await
+            .status(),
+            StatusCode::SEE_OTHER
+        );
+        let project = app
+            .scalar("SELECT MAX(id) AS value FROM savings_projects")
+            .await;
+        assert_eq!(
+            app.post(
+                "/savings/deposit",
+                &[
+                    ("project_id", project.to_string()),
+                    ("amount", deposit.into())
+                ]
+            )
+            .await
+            .status(),
+            StatusCode::SEE_OTHER
+        );
+    }
+
+    // 今日记一笔收入 120、一笔支出 45。
+    let now_str = (chrono::Utc::now() - chrono::Duration::minutes(2))
+        .format("%Y-%m-%dT%H:%M")
+        .to_string();
+    assert_eq!(
+        app.post(
+            "/bills",
+            &[
+                ("account_id", cash.to_string()),
+                ("kind", "income".into()),
+                ("amount", "120".into()),
+                ("category", "工资".into()),
+                ("note", "今日收入".into()),
+                ("happened_at", now_str.clone()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.post(
+            "/bills",
+            &[
+                ("account_id", cash.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "45".into()),
+                ("category", "还款回归消费".into()),
+                ("note", "今日支出".into()),
+                ("happened_at", now_str),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+
+    let dashboard = app.get("/dashboard").await.text().await.unwrap();
+    assert!(dashboard.contains("进行中目标"), "{dashboard}");
+    assert!(!dashboard.contains("已攒完目标"), "{dashboard}");
+    // 攒满资金目标的 200 仍处于冻结状态，总冻结 300，余额 = 5000 + 120 - 45 = 5075，可用 = 4775。
+    assert!(dashboard.contains("CNY 4775.00"), "{dashboard}");
+    assert!(dashboard.contains("当年"), "{dashboard}");
+    assert!(dashboard.contains("当月"), "{dashboard}");
+    assert!(dashboard.contains("+CNY 120.00"), "{dashboard}");
+    assert!(dashboard.contains("-CNY 45.00"), "{dashboard}");
+
+    let bills_page = app.get("/bills").await.text().await.unwrap();
+    assert!(bills_page.contains("本月收入"), "{bills_page}");
+    assert!(bills_page.contains("本月支出"), "{bills_page}");
+    assert!(bills_page.contains("本周"), "{bills_page}");
+    assert!(bills_page.contains("本日"), "{bills_page}");
+    assert!(bills_page.contains("本月恩格尔系数"), "{bills_page}");
+    assert!(bills_page.contains("+CNY 120.00"), "{bills_page}");
+    assert!(bills_page.contains("-CNY 45.00"), "{bills_page}");
+    assert!(!bills_page.contains("本月截至今日统计"), "{bills_page}");
+    assert!(
+        !bills_page.contains("不随下方筛选或分页变化"),
+        "{bills_page}"
+    );
+}
