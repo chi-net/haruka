@@ -75,8 +75,6 @@ const ACCOUNT_GROUP_ORDER: &[&str] = &[
     "stored_value",
     "investment",
     "other",
-    "credit_card",
-    "credit_service",
 ];
 
 fn account_group_key(kind: &str) -> &'static str {
@@ -702,10 +700,10 @@ pub async fn show(
                 push_account_summary(
                     &mut grouped_accounts,
                     &mut group_subtotals,
-                    &account.kind,
+                    "bank",
                     AccountSummary {
-                        name,
-                        kind: account_kind_label(&account.kind).into(),
+                        name: format!("{name}（信用卡）"),
+                        kind: account_kind_label("bank").into(),
                         balance: currency::format(balance, &account.currency),
                         is_investment: false,
                         funds: Vec::new(),

@@ -231,7 +231,7 @@ async fn zero_limit_credit_card_spends_overpayment_but_not_beyond() {
     assert_eq!(repayment.status(), StatusCode::SEE_OTHER);
     assert_eq!(app.balance_cents(card).await, "5063");
 
-    // 回归：0 授信且无分期、仅有正余额的信用卡在仪表板渲染不得触发 500。
+    // 回归：0 授信且无分期、仅有正余额的信用卡在仪表板按银行/储蓄卡展示并标注（信用卡），不单独建信用卡分组。
     let dashboard = app
         .client
         .get(format!("{}/dashboard", app.url))
@@ -240,6 +240,10 @@ async fn zero_limit_credit_card_spends_overpayment_but_not_beyond() {
         .await
         .unwrap();
     assert_eq!(dashboard.status(), StatusCode::OK);
+    let body = dashboard.text().await.unwrap();
+    assert!(body.contains("银行账户"));
+    assert!(body.contains("（信用卡）"));
+    assert!(!body.contains("<span class=\"font-medium\">信用卡</span>"));
 
     // 溢缴款范围内的支出必须成功（用户回归场景：余额 50.63，支出 30.34）。
     let first = app.bill(card, "30.34").await;
@@ -289,7 +293,7 @@ async fn zero_limit_credit_card_accepts_repayment_overpayment_on_zero_balance() 
     assert_eq!(repayment.status(), StatusCode::SEE_OTHER);
     assert_eq!(app.balance_cents(card).await, "5063");
 
-    // 回归：0 授信且无分期、仅有正余额的信用卡在仪表板渲染不得触发 500。
+    // 回归：0 授信且无分期、仅有正余额的信用卡在仪表板按银行/储蓄卡展示并标注（信用卡），不单独建信用卡分组。
     let dashboard = app
         .client
         .get(format!("{}/dashboard", app.url))
@@ -298,6 +302,10 @@ async fn zero_limit_credit_card_accepts_repayment_overpayment_on_zero_balance() 
         .await
         .unwrap();
     assert_eq!(dashboard.status(), StatusCode::OK);
+    let body = dashboard.text().await.unwrap();
+    assert!(body.contains("银行账户"));
+    assert!(body.contains("（信用卡）"));
+    assert!(!body.contains("<span class=\"font-medium\">信用卡</span>"));
 
     app.stop().await;
 }
