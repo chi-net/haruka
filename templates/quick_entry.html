@@ -1,28 +1,102 @@
 <section id="quick-entry" data-time-lock-days="{{ entry_time_lock_days }}" class="mb-5 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
-  <h2 class="mb-4 text-lg font-semibold">{{ quick_entry_heading }}</h2>
+  <div class="mb-4 flex items-center justify-between gap-3">
+    <h2 class="text-lg font-semibold">{{ quick_entry_heading }}</h2>
+    <span id="quick-shortcut-hint" class="hidden text-xs text-gray-400 sm:inline">Ctrl + Enter 快速提交</span>
+  </div>
   <noscript>{% include "quick_entry_fallback.html" %}</noscript>
   <div id="quick-entry-enhanced" hidden>
-    <div class="mb-5 grid grid-cols-5 gap-2" role="group" aria-label="记账类型">
-      <button type="button" data-quick-mode="income" aria-pressed="false" class="rounded-lg border border-gray-200 px-2 py-2 text-sm text-gray-600">收入</button>
+    <div class="mb-4 grid grid-cols-5 gap-2" role="group" aria-label="记账类型">
       <button type="button" data-quick-mode="expense" aria-pressed="true" class="rounded-lg border border-blue-600 bg-blue-50 px-2 py-2 text-sm font-medium text-blue-700">支出</button>
+      <button type="button" data-quick-mode="income" aria-pressed="false" class="rounded-lg border border-gray-200 px-2 py-2 text-sm text-gray-600">收入</button>
       <button type="button" data-quick-mode="transfer" aria-pressed="false" class="rounded-lg border border-gray-200 px-2 py-2 text-sm text-gray-600">转账</button>
       <button type="button" data-quick-mode="repayment" aria-pressed="false" class="rounded-lg border border-gray-200 px-2 py-2 text-sm text-gray-600">还款</button>
       <button type="button" data-quick-mode="savings" aria-pressed="false" class="rounded-lg border border-gray-200 px-2 py-2 text-sm text-gray-600">攒钱</button>
     </div>
     <form id="quick-form" method="post" action="/bills" data-quick-form="bill" hx-boost="false" class="space-y-4">
       <input type="hidden" name="redirect_to" value="{{ quick_redirect_to }}">
-      <fieldset data-quick-fields="bill" class="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+      <fieldset data-quick-fields="bill" class="space-y-3.5 min-w-0">
         <select id="quick-bill-kind" name="kind" class="hidden" aria-label="收支类型"><option value="expense">支出</option><option value="income">收入</option></select>
-        <div><label for="quick-bill-account" class="mb-1 block text-xs text-gray-500">账户</label><select id="quick-bill-account" name="account_id" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select><p data-account-balance-for="quick-bill-account" class="mt-1 text-xs text-gray-400" aria-live="polite">正在读取余额…</p></div>
-        <div><label for="quick-bill-category" class="mb-1 block text-xs text-gray-500">分类</label><select id="quick-bill-category" name="category" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for c in categories %}<option value="{{ c.name }}" data-kind="{{ c.kind }}">{{ c.name }}</option>{% endfor %}</select></div>
+        <div class="space-y-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <label for="quick-bill-account" class="text-xs font-medium text-gray-500">账户</label>
+              <span data-account-balance-for="quick-bill-account" class="text-xs text-gray-400" aria-live="polite">正在读取余额…</span>
+            </div>
+            <select id="quick-bill-account" name="account_id" required class="max-w-full rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs">{% for a in accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
+          </div>
+          {% if !quick_bill_accounts.is_empty() %}
+          <div data-quick-chips-for="quick-bill-account" class="flex flex-wrap gap-1.5" role="group" aria-label="常用账户">
+            {% for a in quick_bill_accounts %}<button type="button" data-chip-value="{{ a.id }}" class="rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ a.name }}</button>{% endfor %}
+          </div>
+          {% endif %}
+        </div>
+        <div class="space-y-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label for="quick-bill-category" class="text-xs font-medium text-gray-500">分类</label>
+            <select id="quick-bill-category" name="category" required class="max-w-full rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs">{% for c in categories %}<option value="{{ c.name }}" data-kind="{{ c.kind }}">{{ c.name }}</option>{% endfor %}</select>
+          </div>
+          <div data-quick-chips-for="quick-bill-category" class="flex flex-wrap gap-1.5" role="group" aria-label="常用分类">
+            {% for c in quick_expense_categories %}<button type="button" data-chip-value="{{ c.name }}" data-chip-kind="expense" class="rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ c.name }}</button>{% endfor %}
+            {% for c in quick_income_categories %}<button type="button" data-chip-value="{{ c.name }}" data-chip-kind="income" class="hidden rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ c.name }}</button>{% endfor %}
+          </div>
+        </div>
       </fieldset>
-      <fieldset data-quick-fields="transfer" disabled class="hidden grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-        <div class="min-w-0"><label for="quick-transfer-from" class="mb-1 block text-xs text-gray-500">转出账户</label><select id="quick-transfer-from" name="from_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in accounts %}{% if a.kind != "credit_service" %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}" data-transfer-fee-rate="{{ a.transfer_fee_rate }}"{% if a.kind == "credit_card" %} disabled hidden{% endif %}>{{ a.name }}</option>{% endif %}{% endfor %}</select><div class="mt-1 flex min-w-0 flex-wrap items-center gap-x-3"><p data-account-balance-for="quick-transfer-from" class="min-w-0 break-words text-xs text-gray-400" aria-live="polite">正在读取余额…</p><button id="quick-transfer-all-balance" type="button" disabled aria-describedby="quick-transfer-all-balance-status" class="min-h-11 shrink-0 rounded-lg px-3 py-2 text-sm text-blue-700 disabled:cursor-not-allowed disabled:opacity-50">全部余额</button></div><p id="quick-transfer-all-balance-status" class="break-words text-xs text-gray-500" aria-live="polite">读取余额中…</p></div>
-        <div class="min-w-0"><label for="quick-transfer-to" class="mb-1 block text-xs text-gray-500">转入账户</label><select id="quick-transfer-to" name="to_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in ordinary_accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select><p data-account-balance-for="quick-transfer-to" class="mt-1 break-words text-xs text-gray-400" aria-live="polite">正在读取余额…</p><p class="mt-1 break-words text-xs text-gray-500">不能转入信用账户；有溢缴款的信用卡可转出。</p></div>
+      <fieldset data-quick-fields="transfer" disabled class="hidden grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2">
+        <div class="min-w-0 space-y-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label for="quick-transfer-from" class="text-xs font-medium text-gray-500">转出账户</label>
+            <select id="quick-transfer-from" name="from_account_id" required class="max-w-full min-w-0 rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs">{% for a in accounts %}{% if a.kind != "credit_service" %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}" data-transfer-fee-rate="{{ a.transfer_fee_rate }}"{% if a.kind == "credit_card" %} disabled hidden{% endif %}>{{ a.name }}</option>{% endif %}{% endfor %}</select>
+          </div>
+          {% if !quick_transfer_from_accounts.is_empty() %}
+          <div data-quick-chips-for="quick-transfer-from" class="flex flex-wrap gap-1.5" role="group" aria-label="常用转出账户">
+            {% for a in quick_transfer_from_accounts %}<button type="button" data-chip-value="{{ a.id }}" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ a.name }}</button>{% endfor %}
+          </div>
+          {% endif %}
+          <div class="flex min-w-0 flex-wrap items-center gap-x-3">
+            <span data-account-balance-for="quick-transfer-from" class="min-w-0 break-words text-xs text-gray-400" aria-live="polite">正在读取余额…</span>
+            <button id="quick-transfer-all-balance" type="button" disabled aria-describedby="quick-transfer-all-balance-status" class="shrink-0 text-xs font-medium text-blue-700 hover:underline disabled:cursor-not-allowed disabled:opacity-50">全部余额</button>
+          </div>
+          <p id="quick-transfer-all-balance-status" class="break-words text-xs text-gray-500" aria-live="polite">读取余额中…</p>
+        </div>
+        <div class="min-w-0 space-y-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label for="quick-transfer-to" class="text-xs font-medium text-gray-500">转入账户</label>
+            <select id="quick-transfer-to" name="to_account_id" required class="max-w-full min-w-0 rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs">{% for a in ordinary_accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
+          </div>
+          {% if !quick_transfer_to_accounts.is_empty() %}
+          <div data-quick-chips-for="quick-transfer-to" class="flex flex-wrap gap-1.5" role="group" aria-label="常用转入账户">
+            {% for a in quick_transfer_to_accounts %}<button type="button" data-chip-value="{{ a.id }}" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ a.name }}</button>{% endfor %}
+          </div>
+          {% endif %}
+          <p data-account-balance-for="quick-transfer-to" class="break-words text-xs text-gray-400" aria-live="polite">正在读取余额…</p>
+          <p class="break-words text-xs text-gray-500">不能转入信用账户；有溢缴款的信用卡可转出。</p>
+        </div>
       </fieldset>
-      <fieldset data-quick-fields="repayment" disabled class="hidden grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-        <div><label for="quick-repayment-to" class="mb-1 block text-xs text-gray-500">还款账户（信用账户）</label><select id="quick-repayment-to" name="to_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in repayment_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select><p data-account-balance-for="quick-repayment-to" class="mt-1 text-xs text-gray-400" aria-live="polite">正在读取余额…</p></div>
-        <div><label for="quick-repayment-from" class="mb-1 block text-xs text-gray-500">扣款账户（同币种）</label><select id="quick-repayment-from" name="from_account_id" required class="w-full min-w-0 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for a in ordinary_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select><p data-account-balance-for="quick-repayment-from" class="mt-1 text-xs text-gray-400" aria-live="polite">正在读取余额…</p></div>
+      <fieldset data-quick-fields="repayment" disabled class="hidden grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2">
+        <div class="min-w-0 space-y-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label for="quick-repayment-to" class="text-xs font-medium text-gray-500">还款账户（信用账户）</label>
+            <select id="quick-repayment-to" name="to_account_id" required class="max-w-full min-w-0 rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs">{% for a in repayment_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
+          </div>
+          {% if !quick_repayment_to_accounts.is_empty() %}
+          <div data-quick-chips-for="quick-repayment-to" class="flex flex-wrap gap-1.5" role="group" aria-label="常用信用账户">
+            {% for a in quick_repayment_to_accounts %}<button type="button" data-chip-value="{{ a.id }}" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ a.name }}</button>{% endfor %}
+          </div>
+          {% endif %}
+          <p data-account-balance-for="quick-repayment-to" class="text-xs text-gray-400" aria-live="polite">正在读取余额…</p>
+        </div>
+        <div class="min-w-0 space-y-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label for="quick-repayment-from" class="text-xs font-medium text-gray-500">扣款账户（同币种）</label>
+            <select id="quick-repayment-from" name="from_account_id" required class="max-w-full min-w-0 rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs">{% for a in ordinary_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
+          </div>
+          {% if !quick_repayment_from_accounts.is_empty() %}
+          <div data-quick-chips-for="quick-repayment-from" class="flex flex-wrap gap-1.5" role="group" aria-label="常用扣款账户">
+            {% for a in quick_repayment_from_accounts %}<button type="button" data-chip-value="{{ a.id }}" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ a.name }}</button>{% endfor %}
+          </div>
+          {% endif %}
+          <p data-account-balance-for="quick-repayment-from" class="text-xs text-gray-400" aria-live="polite">正在读取余额…</p>
+        </div>
         <p id="quick-repayment-debt" class="break-words text-xs text-gray-500 sm:col-span-2" aria-live="polite"></p>
         <div id="quick-repayment-summary" class="hidden grid grid-cols-1 gap-2 sm:col-span-2 sm:grid-cols-3" aria-live="polite">
           <div class="rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-2">
@@ -80,9 +154,26 @@
         <div class="sm:col-span-2"><label for="quick-savings-project" class="mb-1 block text-xs text-gray-500">攒钱项目</label><select id="quick-savings-project" name="project_id" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for project in savings_projects %}<option value="{{ project.id }}" data-currency="{{ project.currency }}">{{ project.name }} · {{ project.account_name }} · {{ project.currency }}</option>{% endfor %}</select><p class="mt-1 text-xs text-gray-500">从绑定账户冻结，不产生转账；需要用钱时可在攒钱页取回或兑现。</p></div>
       </fieldset>
       <p id="quick-entry-unavailable" class="hidden text-sm text-amber-700" role="status"></p>
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div><label id="quick-transfer-amount-label" for="quick-transfer-amount" class="mb-1 block text-xs text-gray-500">金额</label><input id="quick-transfer-amount" name="amount" type="number" step="0.01" min="0.01" required placeholder="输入金额" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-base font-mono"></div>
-        <div data-utc-field><div class="mb-1 flex items-center justify-between gap-2"><label for="quick-transfer-time" class="block text-xs text-gray-500">时间</label><button id="quick-time-reset" type="button" class="text-xs text-blue-700 hover:underline">重置到现在</button></div><input id="quick-transfer-time" data-utc-picker data-utc-value="{{ happened_at }}" value="{{ happened_at }}" type="datetime-local" required class="min-w-0 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"><input id="quick-transfer-time-utc" data-utc-target name="happened_at" type="hidden" value="{{ happened_at }}">{% if entry_time_lock_days > 0 %}<p class="mt-1 text-xs text-gray-400">仅允许近 {{ entry_time_lock_days }} 天内（<a href="/settings" class="text-blue-600 hover:underline">设置</a>）。</p>{% endif %}</div>
+      <div class="grid grid-cols-1 gap-3 border-t border-gray-100 pt-3.5 sm:grid-cols-2">
+        <div>
+          <label id="quick-transfer-amount-label" for="quick-transfer-amount" class="mb-1 block text-xs font-medium text-gray-500">金额</label>
+          <input id="quick-transfer-amount" name="amount" type="number" step="0.01" min="0.01" required placeholder="0.00" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-base font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500">
+        </div>
+        <div data-utc-field>
+          <div class="mb-1 flex items-center justify-between gap-2">
+            <label for="quick-transfer-time" class="block text-xs font-medium text-gray-500">时间</label>
+            <div class="flex items-center gap-3">
+              <label class="inline-flex cursor-pointer items-center gap-1 text-xs text-gray-500 hover:text-gray-700" title="勾选后保存下一笔时保留当前日期时间，不自动重置到现在">
+                <input id="quick-time-lock" type="checkbox">
+                <span>锁定日期</span>
+              </label>
+              <button id="quick-time-reset" type="button" class="text-xs text-blue-600 hover:underline">现在</button>
+            </div>
+          </div>
+          <input id="quick-transfer-time" data-utc-picker data-utc-value="{{ happened_at }}" value="{{ happened_at }}" type="datetime-local" required class="min-w-0 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
+          <input id="quick-transfer-time-utc" data-utc-target name="happened_at" type="hidden" value="{{ happened_at }}">
+          {% if entry_time_lock_days > 0 %}<p class="mt-1 text-xs text-gray-400">仅允许近 {{ entry_time_lock_days }} 天内（<a href="/settings" class="text-blue-600 hover:underline">设置</a>）。</p>{% endif %}
+        </div>
       </div>
       <fieldset data-quick-fields="transfer" disabled class="hidden min-w-0">
         <div id="quick-transfer-settings" class="rounded-lg border border-gray-200 p-3">
@@ -107,20 +198,25 @@
             </fieldset>
         </div>
       </fieldset>
-      <fieldset data-quick-fields="bill" class="min-w-0">
-        <label class="inline-flex items-center gap-2 text-sm"><input id="quick-is-private" type="checkbox" name="is_private" value="true"> 隐私账单</label>
-        <p class="mt-1 text-xs text-gray-400">开启后，详情只在隐私模式解锁时显示。</p>
-      </fieldset>
-      <div><label for="quick-note" class="mb-1 block text-xs text-gray-500">备注（可选）</label><textarea id="quick-note" name="note" rows="2" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"></textarea></div>
-      <div class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 pt-4">
-        <button id="quick-batch-add" type="button" class="rounded-lg border border-blue-200 px-3 py-2 text-sm text-blue-700">加入批量列表</button>
-        <button id="quick-batch-cancel-edit" type="button" hidden class="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-600">取消编辑草稿</button>
-        <button data-quick-submit class="ml-auto rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">保存支出</button>
-        <p data-quick-status class="w-full text-sm text-gray-500" aria-live="polite"></p>
+      <div class="space-y-2.5">
+        <div>
+          <label for="quick-note" class="mb-1 block text-xs font-medium text-gray-500">备注（可选）</label>
+          <input id="quick-note" name="note" type="text" placeholder="输入备注" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+        </div>
+        <fieldset data-quick-fields="bill" class="min-w-0">
+          <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-gray-600" title="开启后，详情只在隐私模式解锁时显示"><input id="quick-is-private" type="checkbox" name="is_private" value="true"> 隐私账单</label>
+        </fieldset>
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 pt-3.5">
+        <p data-quick-status class="min-w-0 flex-1 text-sm text-gray-500" aria-live="polite"></p>
+        <div class="ml-auto flex items-center gap-2.5">
+          <span id="quick-submit-shortcut" class="hidden text-xs text-gray-400 sm:inline">Ctrl + Enter</span>
+          <button data-quick-submit class="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">保存支出</button>
+        </div>
       </div>
     </form>
     <div id="quick-bill-tools" class="mt-4">
-    <details id="receipt-scanner" class="mb-4 rounded-lg border border-violet-200 bg-violet-50">
+    <details id="receipt-scanner" class="rounded-lg border border-violet-200 bg-violet-50">
       <summary class="cursor-pointer px-3 py-2 text-sm font-medium text-violet-900">扫描票据</summary>
       <div class="border-t border-violet-200 p-3 space-y-3">
         <p class="text-xs text-violet-800">图片只在本机识别，不上传服务器；点“使用 AI 整理”时才会把识别文字发到下方地址。</p>
@@ -144,11 +240,6 @@
         </details>
       </div>
     </details>
-      <div id="quick-batch-panel" class="hidden mt-4 rounded-lg border border-blue-200 bg-blue-50 p-3">
-        <div class="flex flex-wrap items-center justify-between gap-3"><div><h3 class="text-sm font-medium text-blue-900">待批量提交 <span id="quick-batch-count">0</span> 条</h3><p class="mt-1 text-xs text-blue-700">最多 100 条，一起保存。</p></div><div class="flex gap-2"><button id="quick-batch-clear" type="button" class="rounded border border-blue-300 bg-white px-3 py-1.5 text-sm text-blue-700">清空</button><button id="quick-batch-submit" type="button" class="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-50">提交全部</button></div></div>
-        <div id="quick-batch-list" class="mt-3 space-y-2"></div>
-        <p id="quick-batch-status" class="mt-3 text-sm text-blue-800" aria-live="polite"></p>
-      </div>
     </div>
   </div>
 </section>
@@ -163,8 +254,51 @@
   const kind = document.getElementById('quick-bill-kind');
   const amountLabel = document.getElementById('quick-transfer-amount-label');
   const submit = form.querySelector('[data-quick-submit]');
-  const batch = document.getElementById('quick-batch-add');
   const unavailable = document.getElementById('quick-entry-unavailable');
+  const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+  const shortcutText = isMac ? '⌘ + Enter' : 'Ctrl + Enter';
+  const topHint = document.getElementById('quick-shortcut-hint');
+  const submitHint = document.getElementById('quick-submit-shortcut');
+  if (topHint) topHint.textContent = `${shortcutText} 快速提交`;
+  if (submitHint) submitHint.textContent = shortcutText;
+  const syncChips = () => {
+    root.querySelectorAll('[data-quick-chips-for]').forEach(group => {
+      const select = document.getElementById(group.dataset.quickChipsFor);
+      if (!select) return;
+      const optionByValue = new Map(Array.from(select.options).map(option => [option.value, option]));
+      let visibleCount = 0;
+      group.querySelectorAll('[data-chip-value]').forEach(chip => {
+        const option = optionByValue.get(chip.dataset.chipValue);
+        const kindMismatch = chip.dataset.chipKind && chip.dataset.chipKind !== kind.value;
+        const hidden = !option || option.disabled || option.hidden || kindMismatch;
+        chip.classList.toggle('hidden', hidden);
+        if (!hidden) visibleCount++;
+        const active = !hidden && select.value === chip.dataset.chipValue;
+        chip.setAttribute('aria-pressed', String(active));
+        chip.classList.toggle('border-blue-600', active);
+        chip.classList.toggle('bg-blue-50', active);
+        chip.classList.toggle('text-blue-700', active);
+        chip.classList.toggle('font-medium', active);
+        chip.classList.toggle('border-gray-200', !active);
+        chip.classList.toggle('bg-white', !active);
+        chip.classList.toggle('text-gray-700', !active);
+      });
+      group.classList.toggle('hidden', visibleCount === 0);
+    });
+  };
+  root.querySelectorAll('[data-quick-chips-for]').forEach(group => {
+    const select = document.getElementById(group.dataset.quickChipsFor);
+    if (!select) return;
+    group.addEventListener('click', event => {
+      const chip = event.target.closest('[data-chip-value]');
+      if (!chip || root.dataset.submitting === 'true') return;
+      const value = chip.dataset.chipValue;
+      const option = Array.from(select.options).find(opt => opt.value === value && !opt.disabled && !opt.hidden);
+      if (!option) return;
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  });
   const updateAvailable = () => {
     const family = form.dataset.quickForm;
     const account = document.getElementById(({ transfer: 'quick-transfer-from', repayment: 'quick-repayment-to', savings: 'quick-savings-project' })[family] || 'quick-bill-account');
@@ -182,18 +316,16 @@
     unavailable.textContent = message;
     unavailable.classList.toggle('hidden', !message);
     const busy = root.dataset.submitting === 'true';
-    const editing = root.dataset.editingDraft === 'true';
-    submit.disabled = busy || !!message || editing;
-    batch.disabled = busy || !!message;
-    buttons.forEach(button => button.disabled = busy || (editing && !['income', 'expense'].includes(button.dataset.quickMode)));
+    submit.disabled = busy || !!message;
+    buttons.forEach(button => button.disabled = busy);
     form.inert = busy;
     const currency = account.selectedOptions[0]?.dataset.currency || '';
     const label = family === 'transfer' ? '转出金额' : family === 'repayment' ? (document.getElementById('quick-repayment-mode').value === 'minimum' ? '最低还款额' : '还款金额') : family === 'savings' ? '存入金额' : '金额';
     amountLabel.textContent = `${label}${currency ? `（${currency}）` : ''}`;
+    syncChips();
   };
   const selectMode = mode => {
     if (root.dataset.submitting === 'true' || !['expense', 'income', 'transfer', 'repayment', 'savings'].includes(mode)) return;
-    if (root.dataset.editingDraft === 'true' && !['expense', 'income'].includes(mode)) return;
     const family = mode === 'expense' || mode === 'income' ? 'bill' : mode;
     root.dataset.mode = mode;
     form.dataset.quickForm = family;
@@ -218,7 +350,6 @@
       button.classList.toggle('text-gray-600', !active);
     });
     document.getElementById('quick-bill-tools').classList.toggle('hidden', family !== 'bill');
-    batch.classList.toggle('hidden', family !== 'bill');
     submit.textContent = ({ expense: '保存支出', income: '保存收入', transfer: '确认转账', repayment: '确认记录还款', savings: '确认存入攒钱' })[mode];
     if (family === 'bill') {
       kind.value = mode;
@@ -233,6 +364,14 @@
   root.addEventListener('quick-mode-request', event => selectMode(event.detail));
   root.addEventListener('quick-entry-check', updateAvailable);
   root.addEventListener('change', updateAvailable);
+  form.addEventListener('keydown', event => {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault();
+      if (!submit.disabled && root.dataset.submitting !== 'true') {
+        form.requestSubmit();
+      }
+    }
+  });
   form.addEventListener('invalid', event => {
     for (let parent = event.target.parentElement; parent && parent !== form; parent = parent.parentElement) {
       if (parent.tagName === 'DETAILS') parent.open = true;
@@ -244,9 +383,11 @@
 (() => {
   const root = document.getElementById('quick-entry');
   const reset = document.getElementById('quick-time-reset');
+  const lockDate = document.getElementById('quick-time-lock');
   const picker = document.getElementById('quick-transfer-time');
   if (!root || !reset || !picker) return;
   const lockDays = Number(root.dataset.timeLockDays || '0');
+  const isLocked = () => !!lockDate?.checked;
   const syncBounds = now => {
     if (!window.harukaLocalDateTimeValue) return;
     picker.max = window.harukaLocalDateTimeValue(now);
@@ -261,7 +402,7 @@
     window.harukaInitLocalTimes(root);
     const now = new Date();
     syncBounds(now);
-    if (!force && picker.dataset.userEdited === 'true') return;
+    if (!force && (picker.dataset.userEdited === 'true' || isLocked())) return;
     picker.dataset.userEdited = 'false';
     picker.value = window.harukaLocalDateTimeValue(now);
     picker.dispatchEvent(new Event('input', { bubbles: true }));
@@ -270,7 +411,15 @@
   ['input', 'change'].forEach(name => picker.addEventListener(name, event => {
     if (event.isTrusted) picker.dataset.userEdited = 'true';
   }));
-  reset.addEventListener('click', () => syncNow(true));
+  if (lockDate) {
+    lockDate.addEventListener('change', () => {
+      if (!lockDate.checked && picker.dataset.userEdited !== 'true') syncNow(true);
+    });
+  }
+  reset.addEventListener('click', () => {
+    if (lockDate) lockDate.checked = false;
+    syncNow(true);
+  });
   root.addEventListener('quick-mode-updated', () => syncNow(false));
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && root.isConnected) syncNow(false);
@@ -577,6 +726,7 @@
     }
     if (!from.selectedOptions[0] || from.selectedOptions[0].disabled) from.value = first?.value || '';
     if (from.value !== old) from.dispatchEvent(new Event('change', { bubbles: true }));
+    root.dispatchEvent(new Event('quick-entry-check'));
   };
   const update = () => {
     if (!active()) return;
@@ -822,7 +972,7 @@
     for (const target of balanceTargets) {
       const select = document.getElementById(target.dataset.accountBalanceFor);
       const state = balances.get(select.value);
-      target.className = `mt-1 min-w-0 break-words text-xs ${state?.error ? 'text-red-600' : 'text-gray-500'}`;
+      target.className = `min-w-0 break-words text-xs ${state?.error ? 'text-red-600' : 'text-gray-500'}`;
       target.textContent = !select.value ? '没有可用账户。'
         : !state || state.loading ? '正在读取余额…'
         : state.error ? `余额读取失败：${state.error}`
@@ -919,14 +1069,15 @@
       form.dispatchEvent(new Event('quick-transfer-reset'));
       if (amount) amount.dispatchEvent(new Event('input'));
     }
-    if (root.harukaSyncCurrentTime) root.harukaSyncCurrentTime(true);
+    const lockDate = document.getElementById('quick-time-lock');
+    if (!lockDate?.checked && root.harukaSyncCurrentTime) root.harukaSyncCurrentTime(true);
     if (amount) amount.focus();
   };
 
   for (const form of root.querySelectorAll('[data-quick-form]')) {
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      if (root.dataset.submitting === 'true' || root.dataset.editingDraft === 'true') return;
+      if (root.dataset.submitting === 'true') return;
       if (root.harukaSyncCurrentTime) root.harukaSyncCurrentTime(false);
       if (!form.reportValidity()) return;
       const button = form.querySelector('[data-quick-submit]');
@@ -934,7 +1085,7 @@
       button.disabled = true;
       root.dataset.submitting = 'true';
       root.dispatchEvent(new Event('quick-entry-check'));
-      status.className = 'text-sm text-blue-600';
+      status.className = 'min-w-0 flex-1 text-sm text-blue-600';
       status.textContent = '正在保存…';
       try {
         if (form.dataset.quickForm === 'repayment') {
@@ -948,13 +1099,13 @@
           credentials: 'same-origin'
         });
         const payload = await readPayload(response);
-        status.className = 'text-sm text-green-700';
+        status.className = 'min-w-0 flex-1 text-sm text-green-700';
         status.textContent = `${payload.message || '保存成功'}，可以继续记录。`;
         resetForNext(form);
         refreshAllBalances();
         if (form.dataset.quickForm === 'repayment') await root.harukaRefreshRepayments();
       } catch (error) {
-        status.className = 'text-sm text-red-600';
+        status.className = 'min-w-0 flex-1 text-sm text-red-600';
         status.textContent = error.message;
         if (window.harukaShowError) window.harukaShowError(error.message);
         // 保存失败常因余额/计划已变化（如短信自动记账），立即重读余额避免继续展示过期金额。
@@ -967,31 +1118,7 @@
   }
 
   const billForm = root.querySelector('[data-quick-form="bill"]');
-  const addButton = document.getElementById('quick-batch-add');
-  const cancelEdit = document.getElementById('quick-batch-cancel-edit');
-  const panel = document.getElementById('quick-batch-panel');
-  const list = document.getElementById('quick-batch-list');
-  const count = document.getElementById('quick-batch-count');
-  const clearButton = document.getElementById('quick-batch-clear');
-  const submitButton = document.getElementById('quick-batch-submit');
-  const batchStatus = document.getElementById('quick-batch-status');
-  if (!billForm || !addButton || !cancelEdit || !panel || !list || !count || !clearButton || !submitButton || !batchStatus) return;
-  const pending = [];
-  let editingEntry = null;
-  const finishDraftEdit = () => {
-    editingEntry = null;
-    root.dataset.editingDraft = 'false';
-    addButton.textContent = '加入批量列表';
-    cancelEdit.hidden = true;
-    root.dispatchEvent(new Event('quick-entry-check'));
-  };
-  cancelEdit.addEventListener('click', () => {
-    if (root.dataset.submitting === 'true') return;
-    finishDraftEdit();
-    resetForNext(billForm);
-    batchStatus.textContent = '已取消编辑，列表中的原草稿未改变。';
-    renderBatch();
-  });
+  if (!billForm) return;
 
   window.harukaApplyReceiptDraft = draft => {
     if (root.dataset.submitting === 'true') throw new Error('正在保存，请完成后再填入草稿。');
@@ -1006,7 +1133,10 @@
       kind.dispatchEvent(new Event('change'));
     }
     if (draft.amount) amount.value = draft.amount;
-    if (draft.category && Array.from(category.options).some(option => !option.disabled && option.value === draft.category)) category.value = draft.category;
+    if (draft.category && Array.from(category.options).some(option => !option.disabled && option.value === draft.category)) {
+      category.value = draft.category;
+      category.dispatchEvent(new Event('change', { bubbles: true }));
+    }
     if (draft.note) note.value = draft.note;
     if (typeof draft.is_private === 'boolean') document.getElementById('quick-is-private').checked = draft.is_private;
     if (draft.happened_at_local && localTime) {
@@ -1017,163 +1147,6 @@
     }
     amount.focus();
   };
-
-  const renderBatch = () => {
-    panel.classList.toggle('hidden', pending.length === 0);
-    count.textContent = String(pending.length);
-    const busy = root.dataset.submitting === 'true';
-    submitButton.disabled = busy || !!editingEntry;
-    clearButton.disabled = busy;
-    list.replaceChildren();
-    pending.forEach((entry, index) => {
-      const row = document.createElement('div');
-      row.className = 'flex flex-wrap items-center justify-between gap-3 rounded border border-blue-100 bg-white px-3 py-2 text-sm';
-      const text = document.createElement('span');
-      text.className = 'min-w-0 break-words';
-      text.textContent = `${entry.is_private ? '隐私' : '普通'} · ${entry.kind_label} · ${entry.account_label} · ${entry.category} · ${entry.amount}${entry.note ? ` · ${entry.note}` : ''}${editingEntry === entry ? '（正在编辑）' : ''}`;
-      const actions = document.createElement('div');
-      actions.className = 'flex shrink-0 gap-3';
-      const edit = document.createElement('button');
-      edit.type = 'button';
-      edit.className = 'text-blue-700 hover:underline disabled:opacity-50';
-      edit.textContent = '编辑';
-      edit.disabled = busy;
-      edit.addEventListener('click', () => {
-        if (root.dataset.submitting === 'true') return;
-        if (editingEntry && editingEntry !== entry) {
-          batchStatus.textContent = '请先更新或取消当前草稿的编辑。';
-          return;
-        }
-        root.dispatchEvent(new CustomEvent('quick-mode-request', { detail: entry.kind }));
-        const account = billForm.querySelector('[name="account_id"]');
-        account.value = entry.account_id;
-        account.dispatchEvent(new Event('change', { bubbles: true }));
-        billForm.querySelector('[name="amount"]').value = entry.amount;
-        billForm.querySelector('[name="category"]').value = entry.category;
-        billForm.querySelector('[name="note"]').value = entry.note;
-        document.getElementById('quick-is-private').checked = entry.is_private;
-        const localTime = billForm.querySelector('[data-utc-picker]');
-        window.harukaInitLocalTimes(root);
-        const date = window.harukaUtcDate(entry.happened_at);
-        localTime.dataset.userEdited = 'true';
-        localTime.value = date ? window.harukaLocalDateTimeValue(date) : '';
-        localTime.dispatchEvent(new Event('input', { bubbles: true }));
-        localTime.dispatchEvent(new Event('change', { bubbles: true }));
-        document.getElementById('quick-use-installment').checked = false;
-        document.getElementById('quick-use-installment').dispatchEvent(new Event('change'));
-        editingEntry = entry;
-        root.dataset.editingDraft = 'true';
-        addButton.textContent = '更新这条草稿';
-        cancelEdit.hidden = false;
-        batchStatus.textContent = '正在编辑草稿；更新后再提交整批。';
-        root.dispatchEvent(new Event('quick-entry-check'));
-        renderBatch();
-        billForm.querySelector('[name="amount"]').focus();
-      });
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.className = 'shrink-0 text-red-600 hover:underline';
-      remove.textContent = '移除';
-      remove.disabled = busy;
-      remove.addEventListener('click', () => {
-        if (root.dataset.submitting === 'true') return;
-        if (editingEntry === entry) {
-          finishDraftEdit();
-          resetForNext(billForm);
-        }
-        pending.splice(index, 1);
-        renderBatch();
-      });
-      actions.append(edit, remove);
-      row.append(text, actions);
-      list.append(row);
-    });
-  };
-
-  addButton.addEventListener('click', () => {
-    if (root.harukaSyncCurrentTime) root.harukaSyncCurrentTime(false);
-    if (!billForm.reportValidity()) return;
-    if (root.dataset.submitting === 'true' || billForm.dataset.quickForm !== 'bill') return;
-    if (document.getElementById('quick-use-installment')?.checked) {
-      batchStatus.className = 'text-sm text-red-600 mt-3';
-      batchStatus.textContent = '分期计划需要单独创建，不能加入普通收支批量列表。';
-      panel.classList.remove('hidden');
-      return;
-    }
-    if (pending.length >= 100 && !editingEntry) {
-      batchStatus.className = 'text-sm text-red-600 mt-3';
-      batchStatus.textContent = '单次最多加入 100 条。';
-      panel.classList.remove('hidden');
-      return;
-    }
-    const data = new FormData(billForm);
-    const account = billForm.querySelector('[name="account_id"]');
-    const kind = String(data.get('kind') || '');
-    const entry = {
-      account_id: String(data.get('account_id') || ''),
-      kind,
-      amount: String(data.get('amount') || ''),
-      category: String(data.get('category') || ''),
-      note: String(data.get('note') || ''),
-      is_private: data.get('is_private') === 'true',
-      happened_at: String(data.get('happened_at') || ''),
-      account_label: account.selectedOptions[0]?.textContent?.trim() || '未知账户',
-      kind_label: kind === 'income' ? '收入' : '支出'
-    };
-    const wasEditing = !!editingEntry;
-    if (editingEntry) Object.assign(editingEntry, entry);
-    else pending.push(entry);
-    finishDraftEdit();
-    batchStatus.className = 'text-sm text-blue-800 mt-3';
-    batchStatus.textContent = wasEditing ? '草稿已更新。' : '已加入列表，可以继续填写下一条。';
-    renderBatch();
-    resetForNext(billForm);
-  });
-
-  clearButton.addEventListener('click', () => {
-    if (root.dataset.submitting === 'true') return;
-    if (editingEntry) {
-      finishDraftEdit();
-      resetForNext(billForm);
-    }
-    pending.length = 0;
-    batchStatus.textContent = '';
-    renderBatch();
-  });
-
-  submitButton.addEventListener('click', async () => {
-    if (!pending.length || editingEntry || root.dataset.submitting === 'true') return;
-    root.dataset.submitting = 'true';
-    root.dispatchEvent(new Event('quick-entry-check'));
-    renderBatch();
-    batchStatus.className = 'text-sm text-blue-700 mt-3';
-    batchStatus.textContent = `正在提交 ${pending.length} 条记录…`;
-    try {
-      const entries = pending.map(({ account_label, kind_label, ...entry }) => entry);
-      const response = await fetch('/bills/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ entries })
-      });
-      const payload = await readPayload(response);
-      pending.length = 0;
-      renderBatch();
-      const formStatus = billForm.querySelector('[data-quick-status]');
-      formStatus.className = 'text-sm text-green-700';
-      formStatus.textContent = `${payload.message || '批量保存成功'}，可以继续记录。`;
-      refreshAllBalances();
-    } catch (error) {
-      batchStatus.className = 'text-sm text-red-600 mt-3';
-      batchStatus.textContent = error.message;
-      if (window.harukaShowError) window.harukaShowError(error.message);
-      refreshAllBalances();
-    } finally {
-      root.dataset.submitting = 'false';
-      root.dispatchEvent(new Event('quick-entry-check'));
-      renderBatch();
-    }
-  });
 })();
 </script>
 <script src="/static/ocr/tesseract.min.js"></script>

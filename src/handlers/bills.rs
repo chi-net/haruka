@@ -77,7 +77,9 @@ struct AccountOption {
     transfer_fee_rate: String,
 }
 
+#[derive(Clone)]
 struct CategoryOption {
+    id: i64,
     kind: String,
     name: String,
 }
@@ -128,11 +130,18 @@ struct SavingsQuickOption {
 #[template(path = "quick_entry_page.html")]
 struct QuickEntryPageTemplate {
     accounts: Vec<AccountOption>,
+    quick_bill_accounts: Vec<AccountOption>,
     ordinary_accounts: Vec<AccountOption>,
+    quick_transfer_from_accounts: Vec<AccountOption>,
+    quick_transfer_to_accounts: Vec<AccountOption>,
     savings_projects: Vec<SavingsQuickOption>,
     transfer_source_accounts: Vec<AccountOption>,
     repayment_accounts: Vec<AccountOption>,
+    quick_repayment_to_accounts: Vec<AccountOption>,
+    quick_repayment_from_accounts: Vec<AccountOption>,
     categories: Vec<CategoryOption>,
+    quick_expense_categories: Vec<CategoryOption>,
+    quick_income_categories: Vec<CategoryOption>,
     happened_at: String,
     quick_entry_heading: String,
     quick_redirect_to: String,
@@ -1008,10 +1017,36 @@ async fn category_options(
         .map_err(err500)?
         .into_iter()
         .map(|category| CategoryOption {
+            id: category.id,
             kind: category.kind,
             name: crypto::decrypt_string(dek, &category.name),
         })
         .collect())
+}
+
+fn rank_key(counts: &(usize, usize)) -> (usize, usize) {
+    *counts
+}
+
+fn add_usage(map: &mut HashMap<i64, (usize, usize)>, id: i64, recent: bool) {
+    let entry = map.entry(id).or_default();
+    if recent {
+        entry.0 += 1;
+    }
+    entry.1 += 1;
+}
+
+fn add_category_name_usage(
+    map: &mut HashMap<(String, String), (usize, usize)>,
+    kind: String,
+    name: String,
+    recent: bool,
+) {
+    let entry = map.entry((kind, name)).or_default();
+    if recent {
+        entry.0 += 1;
+    }
+    entry.1 += 1;
 }
 
 pub(crate) async fn selected_category(
@@ -1325,7 +1360,52 @@ pub async fn new_form(
     Extension(SessionDek(dek)): Extension<SessionDek>,
     Extension(time_zone): Extension<super::ClientTimeZone>,
 ) -> HandlerResult<Html<String>> {
-    let accounts = account_options(&state, &dek).await?;
+    let mut accounts = account_options(&state, &dek).await?;
+    let mut categories = category_options(&state, &dek).await?;
+    let recent_cutoff = chrono::Utc::now().naive_utc() - Duration::days(90);
+    let mut account_usage: HashMap<i64, (usize, usize)> = HashMap::new();
+    let mut category_usage_by_id: HashMap<i64, (usize, usize)> = HashMap::new();
+    let mut category_usage_by_name: HashMap<(String, String), (usize, usize)> = HashMap::new();
+    for item in bill::Entity::find()
+        .filter(bill::Column::IsPrivate.eq(false))
+        .filter(bill::Column::RefundOfBillId.is_null())
+        .all(&state.db)
+        .await
+        .map_err(err500)?
+    {
+        let recent = item.happened_at >= recent_cutoff;
+        add_usage(&mut account_usage, item.account_id, recent);
+        if let Some(category_id) = item.category_id {
+            add_usage(&mut category_usage_by_id, category_id, recent);
+        } else {
+            let name = crypto::decrypt_string(&dek, &item.category);
+            add_category_name_usage(&mut category_usage_by_name, item.kind, name, recent);
+        }
+    }
+    for item in transfer::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(err500)?
+    {
+        let recent = item.happened_at >= recent_cutoff;
+        add_usage(&mut account_usage, item.from_account_id, recent);
+        add_usage(&mut account_usage, item.to_account_id, recent);
+    }
+    accounts.sort_by(|a, b| {
+        rank_key(account_usage.get(&b.id).unwrap_or(&(0, 0)))
+            .cmp(&rank_key(account_usage.get(&a.id).unwrap_or(&(0, 0))))
+    });
+    categories.sort_by(|a, b| {
+        let score = |cat: &CategoryOption| {
+            let by_id = category_usage_by_id.get(&cat.id).copied().unwrap_or((0, 0));
+            let by_name = category_usage_by_name
+                .get(&(cat.kind.clone(), cat.name.clone()))
+                .copied()
+                .unwrap_or((0, 0));
+            (by_id.0 + by_name.0, by_id.1 + by_name.1)
+        };
+        score(b).cmp(&score(a))
+    });
     let mut transfer_source_accounts = Vec::new();
     {
         let _balance_guard = state.balance_writes.lock().await;
@@ -1373,18 +1453,46 @@ pub async fn new_form(
                 .unwrap_or_default(),
         })
         .collect();
-    let repayment_accounts = accounts
+    let repayment_accounts: Vec<AccountOption> = accounts
         .iter()
         .filter(|a| a.kind == "credit_card" || a.kind == "credit_service")
         .cloned()
         .collect();
+    let quick_bill_accounts: Vec<AccountOption> = accounts.iter().take(6).cloned().collect();
+    let quick_transfer_from_accounts: Vec<AccountOption> =
+        transfer_source_accounts.iter().take(6).cloned().collect();
+    let quick_transfer_to_accounts: Vec<AccountOption> =
+        ordinary_accounts.iter().take(6).cloned().collect();
+    let quick_repayment_to_accounts: Vec<AccountOption> =
+        repayment_accounts.iter().take(6).cloned().collect();
+    let quick_repayment_from_accounts: Vec<AccountOption> =
+        ordinary_accounts.iter().take(6).cloned().collect();
+    let quick_expense_categories: Vec<CategoryOption> = categories
+        .iter()
+        .filter(|c| c.kind == "expense")
+        .take(8)
+        .cloned()
+        .collect();
+    let quick_income_categories: Vec<CategoryOption> = categories
+        .iter()
+        .filter(|c| c.kind == "income")
+        .take(8)
+        .cloned()
+        .collect();
     let html = QuickEntryPageTemplate {
         accounts,
+        quick_bill_accounts,
         ordinary_accounts,
+        quick_transfer_from_accounts,
+        quick_transfer_to_accounts,
         savings_projects,
         transfer_source_accounts,
         repayment_accounts,
-        categories: category_options(&state, &dek).await?,
+        quick_repayment_to_accounts,
+        quick_repayment_from_accounts,
+        categories,
+        quick_expense_categories,
+        quick_income_categories,
         happened_at: chrono::Utc::now().naive_utc().format(TIME_FMT).to_string(),
         quick_entry_heading: "记一笔".into(),
         quick_redirect_to: "/bills/new".into(),

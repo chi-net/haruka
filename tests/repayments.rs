@@ -2418,3 +2418,132 @@ async fn dashboard_hides_completed_savings_and_shows_period_totals_with_bills_su
         "{bills_page}"
     );
 }
+
+#[tokio::test]
+async fn quick_entry_ranks_frequent_picks_adds_date_lock_and_removes_batch_ui() {
+    let app = TestApp::start().await;
+    let first_acc = app.asset_account("CNY").await;
+    assert_eq!(
+        app.post(
+            "/accounts",
+            &[
+                ("name", "高频常用卡".into()),
+                ("account_kind", "bank".into()),
+                ("currency", "CNY".into()),
+                ("card_number", "6222000000004321".into()),
+                ("account_username", String::new()),
+                ("credit_limit", "0".into()),
+                ("billing_day", "1".into()),
+                ("repayment_day", "20".into()),
+                ("note", String::new()),
+                ("transfer_fee_rate", "0".into()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    let frequent_acc = app.scalar("SELECT MAX(id) AS value FROM accounts").await;
+    app.force_balance(first_acc, "1000").await;
+    app.force_balance(frequent_acc, "2000").await;
+
+    assert_eq!(
+        app.post(
+            "/categories",
+            &[("kind", "expense".into()), ("name", "高频咖啡".into())]
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        app.post(
+            "/categories",
+            &[
+                ("kind", "expense".into()),
+                ("name", "私密分类不该置顶".into())
+            ]
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+
+    let now_str = (chrono::Utc::now() - chrono::Duration::minutes(5))
+        .format("%Y-%m-%dT%H:%M")
+        .to_string();
+    // 高频常用卡 + 高频咖啡 记 2 笔普通消费。
+    for _ in 0..2 {
+        assert_eq!(
+            app.post(
+                "/bills",
+                &[
+                    ("account_id", frequent_acc.to_string()),
+                    ("kind", "expense".into()),
+                    ("amount", "20".into()),
+                    ("category", "高频咖啡".into()),
+                    ("note", String::new()),
+                    ("happened_at", now_str.clone()),
+                ],
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+    }
+    // 私密分类记 5 笔隐私账单：不应影响普通记一笔页面的常用排序。
+    for _ in 0..5 {
+        assert_eq!(
+            app.post(
+                "/bills",
+                &[
+                    ("account_id", first_acc.to_string()),
+                    ("kind", "expense".into()),
+                    ("amount", "10".into()),
+                    ("category", "私密分类不该置顶".into()),
+                    ("note", String::new()),
+                    ("is_private", "true".into()),
+                    ("happened_at", now_str.clone()),
+                ],
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+    }
+
+    let html = app.get("/bills/new").await.text().await.unwrap();
+    assert!(
+        html.contains("data-quick-chips-for=\"quick-bill-account\""),
+        "{html}"
+    );
+    assert!(
+        html.contains("data-quick-chips-for=\"quick-bill-category\""),
+        "{html}"
+    );
+    assert!(html.contains("id=\"quick-time-lock\""), "{html}");
+    assert!(html.contains("锁定日期"), "{html}");
+    assert!(!html.contains("加入批量列表"), "{html}");
+    assert!(!html.contains("quick-batch-panel"), "{html}");
+
+    // 高频常用卡和高频咖啡应排在前面（早于 first_acc 和私密分类）。
+    let acc_section = html
+        .split("data-quick-chips-for=\"quick-bill-account\"")
+        .nth(1)
+        .unwrap();
+    let frequent_acc_pos = acc_section.find("高频常用卡").unwrap();
+    let first_acc_pos = acc_section.find("攒钱回归账户").unwrap();
+    assert!(frequent_acc_pos < first_acc_pos);
+
+    let cat_section = html
+        .split("data-quick-chips-for=\"quick-bill-category\"")
+        .nth(1)
+        .unwrap()
+        .split("</div>")
+        .next()
+        .unwrap();
+    let frequent_cat_pos = cat_section.find("高频咖啡").unwrap();
+    let default_cat_pos = cat_section.find("餐饮").unwrap();
+    assert!(frequent_cat_pos < default_cat_pos);
+    assert!(!cat_section.contains("私密分类不该置顶"));
+}
