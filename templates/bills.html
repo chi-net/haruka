@@ -104,20 +104,20 @@
 <table class="w-full text-sm">
   <thead class="bg-gray-50 text-gray-500">
     <tr>
-      <th class="text-left px-4 py-2 font-medium">时间</th>
-      <th class="text-left px-4 py-2 font-medium">类型</th>
-      <th class="text-left px-4 py-2 font-medium">账户</th>
-      <th class="text-left px-4 py-2 font-medium whitespace-nowrap">分类 / 对象</th>
-      <th class="text-left px-4 py-2 font-medium">备注</th>
-      <th class="text-right px-4 py-2 font-medium">金额</th>
-      <th class="px-4 py-2"></th>
+      <th class="text-left px-3 py-2 font-medium whitespace-nowrap">时间</th>
+      <th class="text-left px-3 py-2 font-medium whitespace-nowrap">类型</th>
+      <th class="text-left px-3 py-2 font-medium whitespace-nowrap">账户</th>
+      <th class="text-left px-3 py-2 font-medium whitespace-nowrap">分类 / 对象</th>
+      <th class="text-left px-3 py-2 font-medium whitespace-nowrap">备注</th>
+      <th class="text-right px-3 py-2 font-medium whitespace-nowrap">金额</th>
+      <th class="px-3 py-2"></th>
     </tr>
   </thead>
   <tbody class="divide-y divide-gray-100">
     {% for record in records %}
     <tr {% if record.bill_id > 0 %}id="bill-{{ record.bill_id }}"{% endif %} class="transition-colors">
-      <td class="px-4 py-2 text-gray-500 whitespace-nowrap"><time data-utc-time="{{ record.happened_at }}">{{ record.happened_at }}</time></td>
-      <td class="px-4 py-2 whitespace-nowrap">
+      <td class="px-3 py-2 text-gray-500 whitespace-nowrap"><time data-utc-time="{{ record.happened_at }}">{{ record.happened_at }}</time></td>
+      <td class="px-3 py-2 whitespace-nowrap">
         <span>{{ record.record_type }}</span>
         {% match record.aa_parent %}
         {% when Some with (parent) %}
@@ -129,15 +129,30 @@
         {% endmatch %}
         {% if record.record_type == "支出 · 转账手续费（自动）" %}<p class="text-xs text-gray-500 mt-1">随对应转账一并撤销</p>{% endif %}
       </td>
-      <td class="px-4 py-2 whitespace-nowrap">{{ record.account_name }}</td>
-      <td class="px-4 py-2 whitespace-nowrap">{{ record.subject }}</td>
-      <td class="px-4 py-2 text-gray-500">{{ record.note }}</td>
-      <td class="px-4 py-2 text-right font-mono whitespace-nowrap {{ record.money_class }}">{{ record.amount }}</td>
-      <td class="px-4 py-2 text-right whitespace-nowrap">
-        {% if !record.detail_url.is_empty() %}<a href="{{ record.detail_url }}" class="text-blue-600 hover:underline mr-3">{% if record.detail_url.starts_with("/debt-requests") %}借还请求与证明{% else %}查看分期{% endif %}</a>{% endif %}
-        {% if !record.share_url.is_empty() %}<a href="{{ record.share_url }}" class="text-blue-600 hover:underline mr-3">分享</a>{% endif %}
-        {% if !record.refund_url.is_empty() %}<a href="{{ record.refund_url }}" class="text-blue-600 hover:underline mr-3">退款</a>{% endif %}
-        {% if !record.edit_url.is_empty() %}<a href="{{ record.edit_url }}" class="text-blue-600 hover:underline mr-3">编辑</a>{% endif %}
+      <td class="px-3 py-2">
+        {% if !record.account_group.is_empty() %}
+        <div class="max-w-44" title="{{ record.account_name }}">
+          <div class="truncate text-[11px] leading-tight text-gray-400">{{ record.account_group }}</div>
+          <div class="truncate leading-tight">{{ record.account_leaf }}</div>
+        </div>
+        {% else %}
+        <div class="max-w-44 truncate" title="{{ record.account_name }}">{{ record.account_leaf }}</div>
+        {% endif %}
+      </td>
+      <td class="px-3 py-2"><div class="max-w-36 truncate" title="{{ record.subject }}">{{ record.subject }}</div></td>
+      <td class="px-3 py-2 text-gray-500"><div class="min-w-52 max-w-sm break-words">{{ record.note }}</div></td>
+      <td class="px-3 py-2 text-right font-mono whitespace-nowrap">
+        {% if !record.aa_net_amount.is_empty() %}
+        <span class="mr-1.5 text-xs text-gray-400 line-through">{{ record.amount }}</span><span class="{{ record.money_class }}">{{ record.aa_net_amount }}</span>
+        {% else %}
+        <span class="{{ record.money_class }}">{{ record.amount }}</span>
+        {% endif %}
+      </td>
+      <td class="px-3 py-2 text-right whitespace-nowrap">
+        {% if !record.detail_url.is_empty() %}<a href="{{ record.detail_url }}" class="text-blue-600 hover:underline mr-2.5">{% if record.detail_url.starts_with("/debt-requests") %}借还请求与证明{% else %}查看分期{% endif %}</a>{% endif %}
+        {% if !record.share_url.is_empty() %}<a href="{{ record.share_url }}" class="text-blue-600 hover:underline mr-2.5">分享</a>{% endif %}
+        {% if !record.refund_url.is_empty() %}<a href="{{ record.refund_url }}" class="text-blue-600 hover:underline mr-2.5">退款</a>{% endif %}
+        {% if !record.edit_url.is_empty() %}<a href="{{ record.edit_url }}" class="text-blue-600 hover:underline mr-2.5">编辑</a>{% endif %}
         {% if !record.delete_action.is_empty() %}<form method="post" action="{{ record.delete_action }}" class="inline" hx-confirm="{{ record.delete_confirm }}">
           <input type="hidden" name="redirect_to" value="{{ search_action }}">
           <button type="submit" class="text-red-600 hover:underline">删除</button>

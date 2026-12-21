@@ -49,9 +49,12 @@ pub(crate) struct LedgerRow {
     pub(crate) happened_at: String,
     pub(crate) record_type: String,
     pub(crate) account_name: String,
+    pub(crate) account_group: String,
+    pub(crate) account_leaf: String,
     pub(crate) subject: String,
     pub(crate) note: String,
     pub(crate) amount: String,
+    pub(crate) aa_net_amount: String,
     pub(crate) money_class: String,
     pub(crate) edit_url: String,
     pub(crate) share_url: String,
@@ -69,6 +72,37 @@ pub(crate) struct LedgerRow {
     pub(crate) aa_children: Vec<AaLinkView>,
     pub(crate) aa_children_summary: String,
     pub(crate) aa_group_url: String,
+}
+
+pub(crate) fn expense_record_type(
+    is_installment: bool,
+    is_aa: bool,
+    refund_status: &str,
+) -> String {
+    let mut tags = Vec::with_capacity(3);
+    if is_installment {
+        tags.push("分期");
+    }
+    if is_aa {
+        tags.push("AA");
+    }
+    if !refund_status.is_empty() {
+        tags.push(refund_status);
+    }
+    if tags.is_empty() {
+        "支出".into()
+    } else {
+        format!("支出({})", tags.join("、"))
+    }
+}
+
+fn split_account_display(name: &str) -> (String, String) {
+    if !name.contains(" → ") {
+        if let Some((group, leaf)) = name.split_once(" / ") {
+            return (group.to_string(), leaf.to_string());
+        }
+    }
+    (String::new(), name.to_string())
 }
 
 #[derive(Default)]
@@ -937,45 +971,39 @@ async fn ledger_rows(
         let automatic_fee = transfer_fee_bill_ids.contains(&bill.id)
             || investment_fee_bill_ids.contains(&bill.id)
             || installment_fee_bill_ids.contains(&bill.id);
-        let aa_suffix = if !incoming && bill.is_aa {
-            if refunds.has_aa_incomes(bill.id) {
-                if converted == 0 {
-                    " · AA · 已全额抵消".into()
-                } else if let Some(same_net) =
-                    refunds.aa_same_currency_net(dek, &bill, &account_currencies, &default_currency)
-                {
-                    format!(" · AA · 自付 {}", currency::format(same_net, bill_currency))
-                } else {
-                    format!(
-                        " · AA · 自付 {}",
-                        currency::format(converted, &default_currency)
-                    )
-                }
+        let aa_net_amount = if !incoming && bill.is_aa && refunds.has_aa_incomes(bill.id) {
+            let (net_cents, net_currency) = if let Some(same_net) =
+                refunds.aa_same_currency_net(dek, &bill, &account_currencies, &default_currency)
+            {
+                (same_net, bill_currency)
             } else {
-                " · AA".into()
+                (converted, default_currency.as_str())
+            };
+            if net_cents == 0 {
+                currency::format(0, net_currency)
+            } else {
+                format!("-{}", currency::format(net_cents, net_currency))
             }
         } else {
             String::new()
         };
+        let account_name = account_names
+            .get(&bill.account_id)
+            .cloned()
+            .unwrap_or_else(|| "已删除账户".into());
+        let (account_group, account_leaf) = split_account_display(&account_name);
+        let refund_status = refunds.status(dek, &bill);
+        let is_installment = installment_plan_ids.contains_key(&bill.id);
         rows.push(LedgerRow {
             bill_id: bill.id,
             happened_at: bill.happened_at.format(TIME_FMT).to_string(),
             record_type: if bill.refund_of_bill_id.is_some() {
                 "退款".into()
-            } else if !refunds.status(dek, &bill).is_empty() {
-                format!(
-                    "支出{}{} · {}",
-                    if installment_plan_ids.contains_key(&bill.id) {
-                        " · 分期"
-                    } else {
-                        ""
-                    },
-                    aa_suffix,
-                    refunds.status(dek, &bill)
-                )
+            } else if !refund_status.is_empty() {
+                expense_record_type(is_installment, !incoming && bill.is_aa, refund_status)
             } else if incoming {
                 if bill.aa_of_bill_id.is_some() {
-                    "收入 · AA抵消".into()
+                    "收入(AA)".into()
                 } else {
                     "收入".into()
                 }
@@ -985,15 +1013,12 @@ async fn ledger_rows(
                 "支出 · 转账手续费（自动）".into()
             } else if installment_fee_bill_ids.contains(&bill.id) {
                 "支出 · 分期费用（自动）".into()
-            } else if installment_plan_ids.contains_key(&bill.id) {
-                format!("支出 · 分期{aa_suffix}")
             } else {
-                format!("支出{aa_suffix}")
+                expense_record_type(is_installment, bill.is_aa, "")
             },
-            account_name: account_names
-                .get(&bill.account_id)
-                .cloned()
-                .unwrap_or_else(|| "已删除账户".into()),
+            account_name,
+            account_group,
+            account_leaf,
             subject: crypto::decrypt_string(dek, &bill.category),
             note: crypto::decrypt_string(dek, &bill.note),
             amount: format!(
@@ -1001,6 +1026,7 @@ async fn ledger_rows(
                 if incoming { "+" } else { "-" },
                 currency::format(amount, bill_currency)
             ),
+            aa_net_amount,
             money_class: if incoming {
                 "text-green-600"
             } else {
@@ -1131,21 +1157,25 @@ async fn ledger_rows(
             .unwrap_or(&default_currency);
         let fee_amount = crypto::decrypt_cents(dek, &transfer.fee_amount);
         let fee_rate = crypto::decrypt_cents(dek, &transfer.fee_rate_bps);
+        let account_name = format!(
+            "{} → {}",
+            account_names
+                .get(&transfer.from_account_id)
+                .cloned()
+                .unwrap_or_else(|| "已删除账户".into()),
+            account_names
+                .get(&transfer.to_account_id)
+                .cloned()
+                .unwrap_or_else(|| "已删除账户".into())
+        );
+        let (account_group, account_leaf) = split_account_display(&account_name);
         rows.push(LedgerRow {
             bill_id: 0,
             happened_at: transfer.happened_at.format(TIME_FMT).to_string(),
             record_type: "转账".into(),
-            account_name: format!(
-                "{} → {}",
-                account_names
-                    .get(&transfer.from_account_id)
-                    .cloned()
-                    .unwrap_or_else(|| "已删除账户".into()),
-                account_names
-                    .get(&transfer.to_account_id)
-                    .cloned()
-                    .unwrap_or_else(|| "已删除账户".into())
-            ),
+            account_name,
+            account_group,
+            account_leaf,
             subject: if fee_amount > 0 || fee_rate > 0 {
                 format!(
                     "账户间 · 手续费 {}（费率 {}%）",
@@ -1165,6 +1195,7 @@ async fn ledger_rows(
                     currency::format(to_amount, to_currency)
                 )
             },
+            aa_net_amount: String::new(),
             money_class: "text-blue-600".into(),
             edit_url: String::new(),
             share_url: String::new(),
@@ -1205,14 +1236,18 @@ async fn ledger_rows(
             .unwrap_or(&default_currency);
         let converted = rates.convert(amount, record_currency).map_err(err500)?;
         let request_id = debt_request_ids.get(&record.id).copied().flatten();
+        let account_name = account_names
+            .get(&record.account_id)
+            .cloned()
+            .unwrap_or_else(|| "已删除账户".into());
+        let (account_group, account_leaf) = split_account_display(&account_name);
         rows.push(LedgerRow {
             bill_id: 0,
             happened_at: record.happened_at.format(TIME_FMT).to_string(),
             record_type: debt_kind_label(&record.kind).into(),
-            account_name: account_names
-                .get(&record.account_id)
-                .cloned()
-                .unwrap_or_else(|| "已删除账户".into()),
+            account_name,
+            account_group,
+            account_leaf,
             subject: person_names
                 .get(&record.person_id)
                 .cloned()
@@ -1223,6 +1258,7 @@ async fn ledger_rows(
                 if incoming { "+" } else { "-" },
                 currency::format(amount, record_currency)
             ),
+            aa_net_amount: String::new(),
             money_class: if incoming {
                 "text-green-600"
             } else {
@@ -1265,14 +1301,18 @@ async fn ledger_rows(
             .unwrap_or(&default_currency);
         let from_balance = crypto::decrypt_cents(dek, &adjustment.from_balance);
         let to_balance = crypto::decrypt_cents(dek, &adjustment.to_balance);
+        let account_name = account_names
+            .get(&adjustment.account_id)
+            .cloned()
+            .unwrap_or_else(|| "已删除账户".into());
+        let (account_group, account_leaf) = split_account_display(&account_name);
         rows.push(LedgerRow {
             bill_id: 0,
             happened_at: adjustment.happened_at.format(TIME_FMT).to_string(),
             record_type: "余额调整".into(),
-            account_name: account_names
-                .get(&adjustment.account_id)
-                .cloned()
-                .unwrap_or_else(|| "已删除账户".into()),
+            account_name,
+            account_group,
+            account_leaf,
             subject: "强制设置余额".into(),
             note: format!(
                 "{} → {}",
@@ -1280,6 +1320,7 @@ async fn ledger_rows(
                 currency::format(to_balance, adjustment_currency)
             ),
             amount: currency::format(to_balance, adjustment_currency),
+            aa_net_amount: String::new(),
             money_class: "text-amber-700".into(),
             edit_url: String::new(),
             share_url: String::new(),

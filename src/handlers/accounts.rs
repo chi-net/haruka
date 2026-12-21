@@ -1054,29 +1054,25 @@ pub async fn detail(
                 record_type: if item.refund_of_bill_id.is_some() {
                     "退款".into()
                 } else if !refunds.status(&dek, &item).is_empty() {
-                    format!(
-                        "支出{} · {}",
-                        if item.is_aa { " · AA" } else { "" },
-                        refunds.status(&dek, &item)
+                    super::bills::expense_record_type(
+                        installment_plans.contains_key(&item.id),
+                        !incoming && item.is_aa,
+                        refunds.status(&dek, &item),
                     )
                 } else if incoming {
                     if item.aa_of_bill_id.is_some() {
-                        "收入 · AA抵消".into()
+                        "收入(AA)".into()
                     } else {
                         "收入".into()
                     }
                 } else if transfer_fee_bill_ids.contains(&item.id) {
                     "支出 · 转账手续费（自动）".into()
-                } else if installment_plans.contains_key(&item.id) {
-                    if item.is_aa {
-                        "支出 · 分期 · AA".into()
-                    } else {
-                        "支出 · 分期".into()
-                    }
-                } else if item.is_aa {
-                    "支出 · AA".into()
                 } else {
-                    "支出".into()
+                    super::bills::expense_record_type(
+                        installment_plans.contains_key(&item.id),
+                        item.is_aa,
+                        "",
+                    )
                 },
                 subject: if item.is_private {
                     "隐私账单".into()

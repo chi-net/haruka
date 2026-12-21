@@ -2753,13 +2753,16 @@ async fn aa_expense_offsets_multiple_linked_incomes_across_stats_and_preserves_b
     assert!(dashboard.contains("CNY 100.00"), "{dashboard}");
     assert!(dashboard.contains("剩余 CNY 50.00"), "{dashboard}");
 
-    // 账单页：本月支出 100，本月收入 50，明细正确标注 AA 自付和 AA 抵消，并支持母账单 ↔ 子账单跳转与同组/仅看 AA 筛选。
+    // 账单页：本月支出 100，本月收入 50，明细正确标注 AA 原价划掉 + 自付价和 AA 抵消，并支持母账单 ↔ 子账单跳转与同组/仅看 AA 筛选。
     let bills_page = app.get("/bills").await.text().await.unwrap();
+    assert!(bills_page.contains("<span>支出(AA)</span>"), "{bills_page}");
     assert!(
-        bills_page.contains("支出 · AA · 自付 CNY 100.00"),
+        bills_page.contains(
+            "line-through\">-CNY 300.00</span><span class=\"text-red-600\">-CNY 100.00</span>"
+        ),
         "{bills_page}"
     );
-    assert!(bills_page.contains("收入 · AA抵消"), "{bills_page}");
+    assert!(bills_page.contains("收入(AA)"), "{bills_page}");
     assert!(bills_page.contains("-CNY 100.00"), "{bills_page}");
     assert!(bills_page.contains("+CNY 50.00"), "{bills_page}");
     assert!(
