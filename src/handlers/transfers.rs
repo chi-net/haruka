@@ -1,7 +1,8 @@
+use askama::Template;
 use axum::{
     extract::{Extension, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
-    response::{IntoResponse, Redirect, Response},
+    response::{Html, IntoResponse, Redirect, Response},
     Form, Json,
 };
 use chrono::NaiveDateTime;
@@ -100,6 +101,23 @@ pub struct TransferCreateResponse {
 pub struct DeleteFormData {
     #[serde(default)]
     redirect_to: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct TransferTimeFormData {
+    happened_at: String,
+}
+
+#[derive(Template)]
+#[template(path = "transfer_time_form.html")]
+struct TransferTimeTemplate {
+    transfer_id: i64,
+    from_account: String,
+    to_account: String,
+    amount_display: String,
+    note: String,
+    happened_at: String,
+    has_fee_bill: bool,
 }
 
 fn parse_amount(value: &str) -> HandlerResult<i64> {
@@ -491,4 +509,127 @@ pub async fn delete(
             "/dashboard"
         },
     ))
+}
+
+pub async fn edit_time_form(
+    State(state): State<AppState>,
+    Extension(SessionDek(dek)): Extension<SessionDek>,
+    Path(id): Path<i64>,
+) -> HandlerResult<Html<String>> {
+    let item = transfer::Entity::find_by_id(id)
+        .one(&state.db)
+        .await
+        .map_err(err500)?
+        .ok_or((StatusCode::NOT_FOUND, "转账记录不存在".into()))?;
+    let accounts = account::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(err500)?;
+    let details = account_detail::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(err500)?
+        .into_iter()
+        .map(|d| (d.account_id, d))
+        .collect();
+    let names = super::bills::account_display_names(&dek, &accounts, &details);
+    let currencies: std::collections::HashMap<i64, String> =
+        accounts.into_iter().map(|a| (a.id, a.currency)).collect();
+    let default_currency = currency::default_currency(&state).await.map_err(err500)?;
+    let from_currency = currencies
+        .get(&item.from_account_id)
+        .map(String::as_str)
+        .unwrap_or(&default_currency);
+    let to_currency = currencies
+        .get(&item.to_account_id)
+        .map(String::as_str)
+        .unwrap_or(&default_currency);
+    let from_cents = crypto::decrypt_cents(&dek, &item.amount);
+    let to_cents = super::transfer_to_cents(&dek, &item);
+    let amount_display = if from_currency == to_currency {
+        currency::format(from_cents, from_currency)
+    } else {
+        format!(
+            "{} → {}",
+            currency::format(from_cents, from_currency),
+            currency::format(to_cents, to_currency)
+        )
+    };
+    let html = TransferTimeTemplate {
+        transfer_id: item.id,
+        from_account: names
+            .get(&item.from_account_id)
+            .cloned()
+            .unwrap_or_else(|| "已删除账户".into()),
+        to_account: names
+            .get(&item.to_account_id)
+            .cloned()
+            .unwrap_or_else(|| "已删除账户".into()),
+        amount_display,
+        note: crypto::decrypt_string(&dek, &item.note),
+        happened_at: item.happened_at.format(TIME_FMT).to_string(),
+        has_fee_bill: item.fee_bill_id.is_some(),
+    }
+    .render()
+    .map_err(err500)?;
+    Ok(Html(html))
+}
+
+pub async fn update_time(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Form(form): Form<TransferTimeFormData>,
+) -> HandlerResult<Redirect> {
+    let _balance_guard = state.balance_writes.lock().await;
+    let new_happened_at = NaiveDateTime::parse_from_str(form.happened_at.trim(), TIME_FMT)
+        .map_err(|_| bad_request("时间格式不正确"))?;
+    super::validate_occurred_at(new_happened_at)?;
+    let existing = transfer::Entity::find_by_id(id)
+        .one(&state.db)
+        .await
+        .map_err(err500)?
+        .ok_or((StatusCode::NOT_FOUND, "转账记录不存在".into()))?;
+    if new_happened_at != existing.happened_at {
+        super::validate_entry_time_lock(&state.db, new_happened_at).await?;
+    }
+    let fee_bill_id = existing.fee_bill_id;
+    let transaction = state.db.begin().await.map_err(err500)?;
+    let mut active: transfer::ActiveModel = existing.into();
+    active.happened_at = Set(new_happened_at);
+    active.update(&transaction).await.map_err(err500)?;
+    if let Some(fee_id) = fee_bill_id {
+        if let Some(fee_bill) = bill::Entity::find_by_id(fee_id)
+            .one(&transaction)
+            .await
+            .map_err(err500)?
+        {
+            let mut active_fee: bill::ActiveModel = fee_bill.into();
+            active_fee.happened_at = Set(new_happened_at);
+            active_fee.update(&transaction).await.map_err(err500)?;
+        }
+    }
+    let paid_items = installment_item::Entity::find()
+        .filter(installment_item::Column::PrincipalTransferId.eq(id))
+        .all(&transaction)
+        .await
+        .map_err(err500)?;
+    for paid_item in paid_items {
+        let charge_bill_id = paid_item.charge_bill_id;
+        let mut active_item: installment_item::ActiveModel = paid_item.into();
+        active_item.paid_at = Set(Some(new_happened_at.and_utc()));
+        active_item.update(&transaction).await.map_err(err500)?;
+        if let Some(charge_id) = charge_bill_id {
+            if let Some(charge_bill) = bill::Entity::find_by_id(charge_id)
+                .one(&transaction)
+                .await
+                .map_err(err500)?
+            {
+                let mut active_charge: bill::ActiveModel = charge_bill.into();
+                active_charge.happened_at = Set(new_happened_at);
+                active_charge.update(&transaction).await.map_err(err500)?;
+            }
+        }
+    }
+    transaction.commit().await.map_err(err500)?;
+    Ok(Redirect::to("/bills"))
 }

@@ -252,6 +252,7 @@ struct BillFormTemplate {
     aa_income_options: Vec<AaIncomeOption>,
     aa_expense_options: Vec<AaExpenseOption>,
     metadata_only: bool,
+    metadata_hint: String,
     cancel_url: String,
 }
 
@@ -1057,7 +1058,7 @@ async fn ledger_rows(
             .into(),
             edit_url: if automatic_fee
                 || bill.refund_of_bill_id.is_some()
-                || (refunded_bill_ids.contains(&bill.id)
+                || (refunds.status(dek, &bill) == "已退款"
                     && !installment_plan_ids.contains_key(&bill.id))
             {
                 String::new()
@@ -1222,7 +1223,7 @@ async fn ledger_rows(
             },
             aa_net_amount: String::new(),
             money_class: "text-blue-600".into(),
-            edit_url: String::new(),
+            edit_url: format!("/transfers/{}/edit", transfer.id),
             share_url: String::new(),
             refund_url: String::new(),
             detail_url: String::new(),
@@ -2463,7 +2464,12 @@ pub async fn edit_form(
         .one(&state.db)
         .await
         .map_err(err500)?;
-    let metadata_only = plan.is_some();
+    let partially_refunded = if plan.is_none() {
+        super::refunds::is_partially_refunded(&state, &dek, &b).await?
+    } else {
+        false
+    };
+    let metadata_only = plan.is_some() || partially_refunded;
     if !metadata_only || b.refund_of_bill_id.is_some() {
         super::refunds::ensure_editable(&state, &b).await?;
     }
@@ -2476,6 +2482,22 @@ pub async fn edit_form(
     if metadata_only {
         categories.retain(|category| category.kind == "expense");
     }
+    let metadata_hint = if plan.is_some() {
+        "分期账单仅可修改分类与备注（可同时标注 AA 关联）；金额、账户、时间、隐私状态及分期计划保持不变。"
+            .to_string()
+    } else if partially_refunded {
+        "部分退款账单仅可修改分类、备注与 AA 关联；金额、账户、时间与隐私状态保持不变。".to_string()
+    } else {
+        String::new()
+    };
+    let heading = if plan.is_some() {
+        "编辑分期账单分类与备注"
+    } else if partially_refunded {
+        "编辑部分退款账单"
+    } else {
+        "编辑账单"
+    }
+    .to_string();
     let cancel_url = plan
         .map(|plan| format!("/installments/{}", plan.id))
         .unwrap_or_else(|| {
@@ -2495,11 +2517,7 @@ pub async fn edit_form(
     )
     .await?;
     let html = BillFormTemplate {
-        heading: if metadata_only {
-            "编辑分期账单分类与备注".into()
-        } else {
-            "编辑账单".into()
-        },
+        heading,
         action: format!("/bills/{id}/edit"),
         accounts,
         categories,
@@ -2515,6 +2533,7 @@ pub async fn edit_form(
         aa_income_options,
         aa_expense_options,
         metadata_only,
+        metadata_hint,
         cancel_url,
     }
     .render()
@@ -2560,12 +2579,17 @@ pub async fn update(
         .map_err(err500)?
         .ok_or((StatusCode::NOT_FOUND, "账单不存在".into()))?;
     require_bill_access(&b, unlocked)?;
-    if let Some(plan) = installment_plan::Entity::find()
+    let plan = installment_plan::Entity::find()
         .filter(installment_plan::Column::BillId.eq(id))
         .one(&state.db)
         .await
-        .map_err(err500)?
-    {
+        .map_err(err500)?;
+    let partially_refunded = if plan.is_none() {
+        super::refunds::is_partially_refunded(&state, &dek, &b).await?
+    } else {
+        false
+    };
+    if plan.is_some() || partially_refunded {
         if b.refund_of_bill_id.is_some() {
             super::refunds::ensure_editable(&state, &b).await?;
         }
@@ -2576,7 +2600,11 @@ pub async fn update(
             || form.is_private.is_some()
             || form.aa_of_bill_id.is_some()
         {
-            return Err(bad_request("分期账单仅允许修改分类、备注与 AA 关联"));
+            return Err(bad_request(if plan.is_some() {
+                "分期账单仅允许修改分类、备注与 AA 关联"
+            } else {
+                "部分退款账单仅允许修改分类、备注与 AA 关联"
+            }));
         }
         let category_name = form.category.trim();
         let category = selected_category(&state, &dek, "expense", category_name).await?;
@@ -2611,8 +2639,10 @@ pub async fn update(
         transaction.commit().await.map_err(err500)?;
         return Ok(Redirect::to(&if is_private {
             "/privacy/bills".into()
-        } else {
+        } else if let Some(plan) = plan {
             format!("/installments/{}", plan.id)
+        } else {
+            "/bills".into()
         }));
     }
     super::refunds::ensure_editable(&state, &b).await?;

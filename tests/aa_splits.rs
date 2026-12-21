@@ -690,3 +690,151 @@ async fn aa_password_mode_isolates_participants_and_privacy_revokes_shares() {
         .unwrap();
     assert!(!revoked_bundle.contains("旅行双账单"));
 }
+
+#[tokio::test]
+async fn partially_refunded_expense_can_be_set_as_aa_and_transfer_time_can_be_edited() {
+    let app = TestApp::start().await;
+    let wechat = app.create_account("微信", "payment", "1000").await;
+    let bank = app.create_account("招行卡", "bank", "2000").await;
+
+    // 1. 创建一笔 CNY 100 的支出，并部分退款 CNY 20（剩余净消费 CNY 80）
+    let dinner_id = app.create_expense(bank, "100", "聚餐原单").await;
+    let refund_res = app
+        .post(
+            &format!("/bills/{dinner_id}/refund"),
+            &[
+                ("mode", "partial".into()),
+                ("amount", "20".into()),
+                ("happened_at", "2026-10-15T13:00".into()),
+                ("note", "退一道菜".into()),
+            ],
+        )
+        .await;
+    assert_eq!(refund_res.status(), StatusCode::OK);
+
+    // 记一笔朋友转来的 CNY 40 收入
+    let inc_res = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", wechat.to_string()),
+                ("kind", "income".into()),
+                ("amount", "40".into()),
+                ("category", "其他收入".into()),
+                ("note", "朋友转回".into()),
+                ("happened_at", "2026-10-15T14:00".into()),
+            ],
+        )
+        .await;
+    assert_eq!(inc_res.status(), StatusCode::OK);
+    let inc_id = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+
+    // 部分退款账单应允许打开编辑页，且篡改金额必须被拒
+    let edit_page = app.get(&format!("/bills/{dinner_id}/edit")).await;
+    assert_eq!(edit_page.status(), StatusCode::OK);
+    let edit_html = edit_page.text().await.unwrap();
+    assert!(edit_html.contains("部分退款账单仅可修改分类、备注与 AA 关联"));
+
+    let tamper_res = app
+        .post(
+            &format!("/bills/{dinner_id}/edit"),
+            &[
+                ("amount", "50".into()),
+                ("category", "餐饮".into()),
+                ("note", "篡改".into()),
+            ],
+        )
+        .await;
+    assert_eq!(tamper_res.status(), StatusCode::BAD_REQUEST);
+
+    // 合法编辑：设为 AA 母账单并挂钩 inc_id（净消费从 80 抵消为 40）
+    let ok_edit = app
+        .post(
+            &format!("/bills/{dinner_id}/edit"),
+            &[
+                ("aa_form_present", "1".into()),
+                ("category", "餐饮".into()),
+                ("note", "聚餐部分退款后AA".into()),
+                ("is_aa", "true".into()),
+                ("aa_income_ids", inc_id.to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(ok_edit.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        app.scalar(&format!(
+            "SELECT is_aa AS value FROM bills WHERE id = {dinner_id}"
+        ))
+        .await,
+        1
+    );
+    assert_eq!(
+        app.scalar(&format!(
+            "SELECT COALESCE(aa_of_bill_id, 0) AS value FROM bills WHERE id = {inc_id}"
+        ))
+        .await,
+        dinner_id
+    );
+    // 账单页显示 支出(AA、部分退款) 且自付额为 -CNY 40.00
+    let bills_html = app.get("/bills").await.text().await.unwrap();
+    assert!(bills_html.contains("支出(AA、部分退款)"), "{bills_html}");
+    assert!(bills_html.contains("-CNY 40.00"), "{bills_html}");
+
+    // 2. 创建一笔带手续费的转账，验证可以修改时间并同步手续费账单时间，未来时间被拒
+    let tr_res = app
+        .post(
+            "/transfers",
+            &[
+                ("from_account_id", bank.to_string()),
+                ("to_account_id", wechat.to_string()),
+                ("amount", "100".into()),
+                ("fee_amount", "1".into()),
+                ("note", "测试转账".into()),
+                ("happened_at", "2026-10-15T10:00".into()),
+            ],
+        )
+        .await;
+    assert_eq!(tr_res.status(), StatusCode::OK);
+    let tr_id = app.scalar("SELECT MAX(id) AS value FROM transfers").await;
+    let fee_bill_id = app
+        .scalar(&format!(
+            "SELECT COALESCE(fee_bill_id, 0) AS value FROM transfers WHERE id = {tr_id}"
+        ))
+        .await;
+    assert!(fee_bill_id > 0);
+
+    let tr_edit_page = app.get(&format!("/transfers/{tr_id}/edit")).await;
+    assert_eq!(tr_edit_page.status(), StatusCode::OK);
+
+    // 未来时间拒绝
+    let future_res = app
+        .post(
+            &format!("/transfers/{tr_id}/edit"),
+            &[("happened_at", "2099-01-01T00:00".into())],
+        )
+        .await;
+    assert_eq!(future_res.status(), StatusCode::BAD_REQUEST);
+
+    // 正常修改为 2026-10-14T08:30，同时手续费账单时间同步更新
+    let update_tr = app
+        .post(
+            &format!("/transfers/{tr_id}/edit"),
+            &[("happened_at", "2026-10-14T08:30".into())],
+        )
+        .await;
+    assert_eq!(update_tr.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        app.scalar_text(&format!(
+            "SELECT strftime('%Y-%m-%dT%H:%M', happened_at) AS value FROM transfers WHERE id = {tr_id}"
+        ))
+        .await,
+        "2026-10-14T08:30"
+    );
+    assert_eq!(
+        app.scalar_text(&format!(
+            "SELECT strftime('%Y-%m-%dT%H:%M', happened_at) AS value FROM bills WHERE id = {fee_bill_id}"
+        ))
+        .await,
+        "2026-10-14T08:30"
+    );
+}

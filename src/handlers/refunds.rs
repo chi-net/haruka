@@ -314,6 +314,18 @@ async fn has_refunds(state: &AppState, id: i64) -> HandlerResult<bool> {
         .is_some())
 }
 
+pub(crate) async fn is_partially_refunded(
+    state: &AppState,
+    dek: &crypto::Dek,
+    bill: &bill::Model,
+) -> HandlerResult<bool> {
+    if bill.kind != "expense" || bill.refund_of_bill_id.is_some() {
+        return Ok(false);
+    }
+    let (_, refunded, remaining) = refund_totals(&state.db, dek, bill).await?;
+    Ok(refunded > 0 && remaining > 0)
+}
+
 pub(crate) async fn ensure_editable(state: &AppState, bill: &bill::Model) -> HandlerResult<()> {
     if bill.refund_of_bill_id.is_some() {
         return Err(bad_request("退款收入不能编辑；如需更正，请删除后重新退款"));

@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}修改转账时间 - Haruka{% endblock %}
+{% block content %}
+<div class="max-w-xl">
+  <h1 class="text-xl font-bold mb-4">修改转账时间</h1>
+  <form method="post" action="/transfers/{{ transfer_id }}/edit" class="bg-white rounded-lg border border-gray-200 p-4 space-y-4">
+    <p class="text-sm text-gray-600">仅修改这笔转账的发生时间；转出/转入账户与金额保持不变。{% if has_fee_bill %}关联的自动手续费时间会同步更新。{% endif %}</p>
+    <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-gray-100 bg-gray-50 p-3 text-sm">
+      <div>
+        <dt class="text-xs text-gray-500">转出账户</dt>
+        <dd class="mt-0.5 font-medium">{{ from_account }}</dd>
+      </div>
+      <div>
+        <dt class="text-xs text-gray-500">转入账户</dt>
+        <dd class="mt-0.5 font-medium">{{ to_account }}</dd>
+      </div>
+      <div>
+        <dt class="text-xs text-gray-500">金额</dt>
+        <dd class="mt-0.5 font-mono text-blue-600 font-medium">{{ amount_display }}</dd>
+      </div>
+      {% if !note.is_empty() %}
+      <div>
+        <dt class="text-xs text-gray-500">备注</dt>
+        <dd class="mt-0.5 text-gray-700">{{ note }}</dd>
+      </div>
+      {% endif %}
+    </dl>
+    <div data-utc-field>
+      <label for="transfer-happened-at" class="block text-sm text-gray-600 mb-1">转账时间</label>
+      <input id="transfer-happened-at" data-utc-picker data-utc-value="{{ happened_at }}" type="datetime-local" required class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+      <input data-utc-target type="hidden" name="happened_at" value="{{ happened_at }}">
+    </div>
+    <div class="flex gap-3">
+      <button type="submit" class="bg-blue-600 text-white text-sm px-4 py-1.5 rounded hover:bg-blue-700">保存时间</button>
+      <a href="/bills" class="text-sm text-gray-600 px-4 py-1.5 rounded border border-gray-300 hover:bg-gray-50">取消</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

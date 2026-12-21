@@ -719,6 +719,10 @@ async fn main() {
             get(handlers::dashboard::redirect).post(handlers::transfers::create),
         )
         .route("/transfers/quote", get(handlers::transfers::quote))
+        .route(
+            "/transfers/{id}/edit",
+            get(handlers::transfers::edit_time_form).post(handlers::transfers::update_time),
+        )
         .route("/transfers/{id}/delete", post(handlers::transfers::delete))
         .route(
             "/debts",

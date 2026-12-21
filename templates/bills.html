@@ -200,7 +200,7 @@
             <a href="{{ record.refund_url }}" class="block px-3 py-1.5 text-left text-sm text-gray-700 hover:bg-gray-100">退款</a>
             {% endif %}
             {% if !record.edit_url.is_empty() %}
-            <a href="{{ record.edit_url }}" class="block px-3 py-1.5 text-left text-sm text-gray-700 hover:bg-gray-100">编辑</a>
+            <a href="{{ record.edit_url }}" class="block px-3 py-1.5 text-left text-sm text-gray-700 hover:bg-gray-100">{% if record.edit_url.starts_with("/transfers/") %}修改时间{% else %}编辑{% endif %}</a>
             {% endif %}
             {% if !record.delete_action.is_empty() %}
             <form method="post" action="{{ record.delete_action }}" hx-confirm="{{ record.delete_confirm }}">

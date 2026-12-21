@@ -6,7 +6,7 @@
 <form method="post" action="{{ action }}" class="bg-white rounded-lg border border-gray-200 p-4 space-y-4 max-w-xl">
   <input type="hidden" name="aa_form_present" value="1">
   {% if metadata_only %}
-  <p class="text-sm text-gray-600">分期账单仅可修改分类与备注（可同时标注 AA 关联）；金额、账户、时间、隐私状态及分期计划保持不变。</p>
+  <p class="text-sm text-gray-600">{{ metadata_hint }}</p>
   {% else %}
   <div>
     <label class="block text-sm text-gray-600 mb-1">类型</label>

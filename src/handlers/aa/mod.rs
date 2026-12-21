@@ -882,20 +882,30 @@ async fn load_importable_expenses(
         .map(|a| (a.id, a.currency.clone()))
         .collect();
     let default_currency = currency::default_currency(state).await.map_err(err500)?;
-    let bills = bill::Entity::find()
-        .filter(bill::Column::Kind.eq("expense"))
+    let all_bills = bill::Entity::find()
         .filter(bill::Column::IsPrivate.eq(false))
         .order_by_desc(bill::Column::HappenedAt)
         .order_by_desc(bill::Column::Id)
         .all(&state.db)
         .await
         .map_err(err500)?;
-    Ok(bills
+    let mut refunded_by_bill: HashMap<i64, i64> = HashMap::new();
+    for item in &all_bills {
+        if let Some(orig) = item.refund_of_bill_id {
+            let entry = refunded_by_bill.entry(orig).or_insert(0);
+            *entry = entry.saturating_add(crypto::decrypt_cents(dek, &item.amount));
+        }
+    }
+    Ok(all_bills
         .into_iter()
-        .filter(|b| b.refund_of_bill_id.is_none())
-        .take(limit)
-        .map(|b| {
-            let cents = crypto::decrypt_cents(dek, &b.amount);
+        .filter(|b| b.kind == "expense" && b.refund_of_bill_id.is_none())
+        .filter_map(|b| {
+            let gross = crypto::decrypt_cents(dek, &b.amount);
+            let refunded = refunded_by_bill.get(&b.id).copied().unwrap_or(0);
+            let cents = gross.saturating_sub(refunded);
+            if cents <= 0 {
+                return None;
+            }
             let cat = crypto::decrypt_string(dek, &b.category);
             let note = crypto::decrypt_string(dek, &b.note);
             let curr = currencies
@@ -903,7 +913,7 @@ async fn load_importable_expenses(
                 .cloned()
                 .unwrap_or_else(|| default_currency.clone());
             let title = if note.trim().is_empty() { cat } else { note };
-            ImportableExpenseOption {
+            Some(ImportableExpenseOption {
                 id: b.id,
                 title,
                 amount_display: currency::format(cents, &curr),
@@ -915,8 +925,9 @@ async fn load_importable_expenses(
                     .unwrap_or_else(|| "已删除账户".into()),
                 happened_at: b.happened_at.format(TIME_FMT).to_string(),
                 is_aa: b.is_aa,
-            }
+            })
         })
+        .take(limit)
         .collect())
 }
 
