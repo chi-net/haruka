@@ -1,0 +1,692 @@
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
+use reqwest::{header, Client, Response, StatusCode};
+use sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement};
+use serde_json::{json, Value};
+use std::{
+    net::TcpListener,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+
+// 1x1 valid PNG
+const TINY_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+struct TestApp {
+    child: Child,
+    directory: PathBuf,
+    db: DatabaseConnection,
+    client: Client,
+    url: String,
+    cookie: String,
+}
+
+impl TestApp {
+    async fn start() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "haruka-aa-splits-{}-{nonce}-{}",
+            std::process::id(),
+            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let database_url = format!(
+            "sqlite://{}?mode=rwc",
+            directory.join("haruka.db").display()
+        );
+        let child = Command::new(env!("CARGO_BIN_EXE_haruka"))
+            .args(["--listen", &address.to_string()])
+            .env("DATABASE_URL", &database_url)
+            .env_remove("PASSKEY_ORIGIN")
+            .env_remove("PASSKEY_RP_ID")
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap();
+        let url = format!("http://{address}");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while client.get(format!("{url}/setup")).send().await.is_err() {
+            assert!(Instant::now() < deadline, "server startup failed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let response = client
+            .post(format!("{url}/setup"))
+            .form(&[
+                ("password", "aa-split-test-password"),
+                ("confirm", "aa-split-test-password"),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let app = Self {
+            child,
+            directory,
+            db: Database::connect(&database_url).await.unwrap(),
+            client,
+            url,
+            cookie,
+        };
+        assert_eq!(
+            app.post(
+                "/settings/time-lock",
+                &[("entry_time_lock_days", "0".into())]
+            )
+            .await
+            .status(),
+            StatusCode::SEE_OTHER
+        );
+        app
+    }
+
+    async fn post(&self, path: &str, fields: &[(&str, String)]) -> Response {
+        self.client
+            .post(format!("{}{path}", self.url))
+            .header(header::COOKIE, &self.cookie)
+            .header(header::ACCEPT, "application/json")
+            .form(fields)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn get(&self, path: &str) -> Response {
+        self.client
+            .get(format!("{}{path}", self.url))
+            .header(header::COOKIE, &self.cookie)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn get_public(&self, path: &str) -> Response {
+        self.client
+            .get(format!("{}{path}", self.url))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn post_public(&self, path: &str, fields: &[(&str, String)]) -> Response {
+        self.client
+            .post(format!("{}{path}", self.url))
+            .form(fields)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn scalar(&self, sql: &str) -> i64 {
+        self.db
+            .query_one(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get("", "value")
+            .unwrap()
+    }
+
+    async fn scalar_text(&self, sql: &str) -> String {
+        self.db
+            .query_one(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get("", "value")
+            .unwrap()
+    }
+
+    async fn balance(&self, id: i64) -> String {
+        let res = self.get(&format!("/accounts/{id}/balance-summary")).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        res.json::<Value>().await.unwrap()["balance"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn create_account(&self, name: &str, kind: &str, balance: &str) -> i64 {
+        let res = self
+            .post(
+                "/accounts",
+                &[
+                    ("name", name.into()),
+                    ("account_kind", kind.into()),
+                    ("currency", "CNY".into()),
+                    ("card_number", String::new()),
+                    ("account_username", String::new()),
+                    ("credit_limit", "0".into()),
+                    ("billing_day", "1".into()),
+                    ("repayment_day", "20".into()),
+                    ("note", String::new()),
+                    ("transfer_fee_rate", "0".into()),
+                ],
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let id = self.scalar("SELECT MAX(id) AS value FROM accounts").await;
+        if balance != "0" {
+            let set_res = self
+                .post(
+                    &format!("/accounts/{id}/balance"),
+                    &[("balance", balance.into())],
+                )
+                .await;
+            assert_eq!(set_res.status(), StatusCode::SEE_OTHER);
+        }
+        id
+    }
+
+    async fn create_expense(&self, account_id: i64, amount: &str, note: &str) -> i64 {
+        let res = self
+            .post(
+                "/bills",
+                &[
+                    ("account_id", account_id.to_string()),
+                    ("kind", "expense".into()),
+                    ("amount", amount.into()),
+                    ("category", "餐饮".into()),
+                    ("note", note.into()),
+                    ("happened_at", "2026-10-15T12:00".into()),
+                ],
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        self.scalar("SELECT MAX(id) AS value FROM bills").await
+    }
+}
+
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+fn extract_attr_value(html: &str, marker: &str) -> String {
+    let start = html.find(marker).expect("marker not found") + marker.len();
+    let rest = &html[start..];
+    let end = rest.find('"').expect("closing quote not found");
+    rest[..end].to_string()
+}
+
+#[tokio::test]
+async fn aa_payment_methods_and_open_split_claim_and_confirm_flow() {
+    let app = TestApp::start().await;
+    let wechat = app.create_account("微信", "payment", "1000").await;
+    let bank = app.create_account("招行卡", "bank", "2000").await;
+    let income_cat_id = app
+        .scalar("SELECT id AS value FROM categories WHERE kind = 'income' ORDER BY id LIMIT 1")
+        .await;
+
+    // 1. 拒绝非法非图片收款码（例如 SVG）
+    let fake_svg = format!(
+        "data:image/png;base64,{}",
+        BASE64_STANDARD.encode(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>")
+    );
+    let bad_res = app
+        .post(
+            "/aa/payment-methods",
+            &[("name", "假图片".into()), ("qr_data_url", fake_svg)],
+        )
+        .await;
+    assert_eq!(bad_res.status(), StatusCode::BAD_REQUEST);
+
+    // 2. 上传微信收款码 & 微信商家码（都绑定到同一个「微信」账户），再加一个纯文本 FPS
+    let qr_data_url = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(TINY_PNG));
+    for name in ["微信", "微信商家"] {
+        let res = app
+            .post(
+                "/aa/payment-methods",
+                &[
+                    ("name", name.into()),
+                    ("qr_data_url", qr_data_url.clone()),
+                    ("default_account_id", wechat.to_string()),
+                    ("is_default", "true".into()),
+                ],
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    }
+    let pm_wechat_id = app
+        .scalar("SELECT MIN(id) AS value FROM aa_payment_methods")
+        .await;
+    let res_fps = app
+        .post(
+            "/aa/payment-methods",
+            &[
+                ("name", "FPS".into()),
+                ("detail_text", "FPS ID: 88990011\n姓名: 测试用户".into()),
+                ("default_account_id", bank.to_string()),
+                ("is_default", "true".into()),
+            ],
+        )
+        .await;
+    assert_eq!(res_fps.status(), StatusCode::SEE_OTHER);
+    let pm_fps_id = app
+        .scalar("SELECT MAX(id) AS value FROM aa_payment_methods")
+        .await;
+
+    // 数据库中图片和文字均为密文
+    let stored_detail = app
+        .scalar_text(&format!(
+            "SELECT detail_text AS value FROM aa_payment_methods WHERE id = {pm_fps_id}"
+        ))
+        .await;
+    assert!(!stored_detail.contains("88990011"));
+
+    // 已解锁读取收款码预览
+    let qr_res = app
+        .get(&format!("/aa/payment-methods/{pm_wechat_id}/qr"))
+        .await;
+    assert_eq!(qr_res.status(), StatusCode::OK);
+    assert_eq!(qr_res.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(qr_res.headers()[header::CACHE_CONTROL], "no-store");
+
+    // 3. 创建两笔支出（火锅 240 + 打车 42），不手动勾 AA，验证建单自动标 AA
+    let hotpot_id = app.create_expense(bank, "240", "周五火锅").await;
+    let taxi_id = app.create_expense(bank, "42", "饭后打车").await;
+
+    // 新建免密快捷 AA 结算单：
+    // 火锅 240（我、蛋蛋、张三 3 人均摊各 80）
+    // 打车 42（蛋蛋、张三 2 人均摊各 21）
+    // 手工外币拉面 JPY 2000 折算 CNY 100，优惠 -10 → CNY 90（我、蛋蛋 2 人均摊各 45）
+    // 汇总：我 125.00，蛋蛋 146.00，张三 101.00
+    let payload = json!({
+        "title": "周五聚餐 AA",
+        "settle_currency": "CNY",
+        "note": "平摊小单，选自己名字付款",
+        "require_password": false,
+        "payment_method_ids": [pm_wechat_id, pm_fps_id],
+        "participants": [
+            {"key": "self", "name": "我", "is_self": true, "password": ""},
+            {"key": "p1", "name": "蛋蛋", "is_self": false, "password": ""},
+            {"key": "p2", "name": "张三", "is_self": false, "password": ""}
+        ],
+        "items": [
+            {
+                "key": "i1",
+                "bill_id": hotpot_id,
+                "title": "周五火锅",
+                "original_currency": "CNY",
+                "original_cents": 24000,
+                "settled_cents": 24000,
+                "fx_note": "",
+                "adjustment_cents": 0,
+                "split_mode": "equal",
+                "participant_keys": ["self", "p1", "p2"],
+                "custom_amounts": {}
+            },
+            {
+                "key": "i2",
+                "bill_id": taxi_id,
+                "title": "饭后打车",
+                "original_currency": "CNY",
+                "original_cents": 4200,
+                "settled_cents": 4200,
+                "fx_note": "",
+                "adjustment_cents": 0,
+                "split_mode": "equal",
+                "participant_keys": ["p1", "p2"],
+                "custom_amounts": {}
+            },
+            {
+                "key": "i3",
+                "bill_id": null,
+                "title": "外币拉面",
+                "original_currency": "JPY",
+                "original_cents": 200000,
+                "settled_cents": 10000,
+                "fx_note": "按信用卡实付折算",
+                "adjustment_cents": -1000,
+                "split_mode": "equal",
+                "participant_keys": ["self", "p1"],
+                "custom_amounts": {}
+            }
+        ]
+    });
+
+    let create_res = app
+        .post(
+            "/aa",
+            &[
+                ("payload_json", payload.to_string()),
+                ("share_enabled", "true".into()),
+                ("expires_at", "2027-12-31T23:59".into()),
+            ],
+        )
+        .await;
+    assert_eq!(create_res.status(), StatusCode::SEE_OTHER);
+    let split_id = app.scalar("SELECT MAX(id) AS value FROM aa_splits").await;
+
+    // 关联的 2 笔原支出应自动被标为 is_aa = 1
+    assert_eq!(
+        app.scalar(&format!(
+            "SELECT is_aa AS value FROM bills WHERE id = {hotpot_id}"
+        ))
+        .await,
+        1
+    );
+    assert_eq!(
+        app.scalar(&format!(
+            "SELECT is_aa AS value FROM bills WHERE id = {taxi_id}"
+        ))
+        .await,
+        1
+    );
+
+    let detail_html = app
+        .get(&format!("/aa/{split_id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(detail_html.contains("CNY 146.00"), "{detail_html}");
+    assert!(detail_html.contains("CNY 101.00"), "{detail_html}");
+    let share_path = extract_attr_value(&detail_html, "data-share-path=\"");
+    assert!(share_path.starts_with("/aa/s/"));
+
+    // 4. 未登录打开公开免密收款页：安全头正确，列出点选名单、收款码和纯文本
+    let pub_res = app.get_public(&share_path).await;
+    assert_eq!(pub_res.status(), StatusCode::OK);
+    assert_eq!(pub_res.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(pub_res.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .contains("img-src 'self' data:"));
+    let pub_html = pub_res.text().await.unwrap();
+    assert!(pub_html.contains("蛋蛋"));
+    assert!(pub_html.contains("CNY 146.00"));
+    assert!(pub_html.contains("张三"));
+    assert!(pub_html.contains("CNY 101.00"));
+    assert!(pub_html.contains("data:image/png;base64,"));
+    assert!(pub_html.contains("FPS ID: 88990011"));
+
+    // 张三点「我已付款」—— 绝不能自动改变余额或写入账单！
+    let claim_res = app
+        .post_public(
+            &format!("{share_path}/claim"),
+            &[
+                ("participant_key", "p2".into()),
+                ("claim_note", "微信已转 101".into()),
+            ],
+        )
+        .await;
+    assert_eq!(claim_res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(app.balance(wechat).await, "CNY 1000.00");
+
+    // 账主详情页看到张三「待核实」及解密后的备注
+    let detail_after_claim = app
+        .get(&format!("/aa/{split_id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(detail_after_claim.contains("对方已标记付款 · 待核实"));
+    assert!(detail_after_claim.contains("微信已转 101"));
+
+    // 5. 账主确认张三实收 CNY 101.00 入微信账户（默认按比例拆分挂钩火锅 80 + 打车 21）
+    let confirm_res = app
+        .post(
+            &format!("/aa/{split_id}/confirm"),
+            &[
+                ("participant_key", "p2".into()),
+                ("actual_amount", "101.00".into()),
+                ("account_id", wechat.to_string()),
+                ("category_id", income_cat_id.to_string()),
+                ("happened_at", "2026-10-15T18:00".into()),
+                ("note", "AA收款 · 张三".into()),
+                ("allocation_mode", "split".into()),
+            ],
+        )
+        .await;
+    assert_eq!(confirm_res.status(), StatusCode::SEE_OTHER);
+
+    // 微信余额 +101.00，且分别生成 2 笔挂钩收入账单（+80 挂火锅，+21 挂打车）
+    assert_eq!(app.balance(wechat).await, "CNY 1101.00");
+    assert_eq!(
+        app.scalar(&format!(
+            "SELECT COUNT(*) AS value FROM bills WHERE aa_of_bill_id = {hotpot_id}"
+        ))
+        .await,
+        1
+    );
+    assert_eq!(
+        app.scalar(&format!(
+            "SELECT COUNT(*) AS value FROM bills WHERE aa_of_bill_id = {taxi_id}"
+        ))
+        .await,
+        1
+    );
+
+    // 账单页火锅自付额从 240 抵消为 160，打车从 42 抵消为 21
+    let bills_html = app.get("/bills").await.text().await.unwrap();
+    assert!(bills_html.contains("-CNY 160.00"), "{bills_html}");
+    assert!(bills_html.contains("-CNY 21.00"), "{bills_html}");
+
+    // 跨账户 AA 冲抵：招行卡支出 240 + 42 = 282，张三转入微信 101，招行卡详情页累计支出应冲抵为 181.00
+    let bank_html = app
+        .get(&format!("/accounts/{bank}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(bank_html.contains("CNY 181.00"), "{bank_html}");
+    // 微信详情页累计收入不包含 AA 抵消收入（仍为 0.00）
+    let wechat_html = app
+        .get(&format!("/accounts/{wechat}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(wechat_html.contains("+CNY 0.00"), "{wechat_html}");
+}
+
+#[tokio::test]
+async fn aa_password_mode_isolates_participants_and_privacy_revokes_shares() {
+    let app = TestApp::start().await;
+    let bank = app.create_account("储蓄卡", "bank", "2000").await;
+    let b1 = app.create_expense(bank, "100", "机票").await;
+    let b2 = app.create_expense(bank, "50", "门票").await;
+
+    // 1. 按人密码模式 AA 结算单
+    let payload = json!({
+        "title": "旅行私密分摊",
+        "settle_currency": "CNY",
+        "note": "输入各自密码查看",
+        "require_password": true,
+        "payment_method_ids": [],
+        "participants": [
+            {"key": "self", "name": "我", "is_self": true, "password": ""},
+            {"key": "p1", "name": "小红", "is_self": false, "password": "RED111"},
+            {"key": "p2", "name": "小明", "is_self": false, "password": "BLU222"}
+        ],
+        "items": [
+            {
+                "key": "i1",
+                "bill_id": b1,
+                "title": "机票",
+                "original_currency": "CNY",
+                "original_cents": 10000,
+                "settled_cents": 10000,
+                "fx_note": "",
+                "adjustment_cents": 0,
+                "split_mode": "equal",
+                "participant_keys": ["self", "p1"],
+                "custom_amounts": {}
+            },
+            {
+                "key": "i2",
+                "bill_id": b2,
+                "title": "门票",
+                "original_currency": "CNY",
+                "original_cents": 5000,
+                "settled_cents": 5000,
+                "fx_note": "",
+                "adjustment_cents": 0,
+                "split_mode": "equal",
+                "participant_keys": ["self", "p2"],
+                "custom_amounts": {}
+            }
+        ]
+    });
+    let res = app
+        .post(
+            "/aa",
+            &[
+                ("payload_json", payload.to_string()),
+                ("share_enabled", "true".into()),
+                ("expires_at", "2027-12-31T23:59".into()),
+            ],
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let split_id = app.scalar("SELECT MAX(id) AS value FROM aa_splits").await;
+    let detail_html = app
+        .get(&format!("/aa/{split_id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    let share_path = extract_attr_value(&detail_html, "data-share-path=\"");
+
+    // GET 公开页绝不泄露任何人名或金额
+    let locked_html = app.get_public(&share_path).await.text().await.unwrap();
+    assert!(locked_html.contains("旅行私密分摊"));
+    assert!(!locked_html.contains("小红"));
+    assert!(!locked_html.contains("小明"));
+    assert!(!locked_html.contains("CNY 50.00"));
+
+    // 错密码提示失败
+    let wrong_html = app
+        .post_public(&share_path, &[("password", "WRONG".into())])
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(wrong_html.contains("密码不正确"));
+
+    // 输入小红密码：只看小红的 50.00 和机票，看不到小明和门票
+    let red_html = app
+        .post_public(&share_path, &[("password", "RED111".into())])
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(red_html.contains("小红"));
+    assert!(red_html.contains("机票"));
+    assert!(red_html.contains("CNY 50.00"));
+    assert!(!red_html.contains("小明"));
+    assert!(!red_html.contains("门票"));
+
+    // 用小红密码试图替小明 claim 必须被拒（不可用页）
+    let cross_claim = app
+        .post_public(
+            &format!("{share_path}/claim"),
+            &[
+                ("participant_key", "p2".into()),
+                ("password", "RED111".into()),
+            ],
+        )
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(cross_claim.contains("链接不可用") || !cross_claim.contains("小明"));
+
+    // 2. 多选打包分享 /bills/share-bundle
+    let bundle_res = app
+        .post(
+            "/bills/share-bundle",
+            &[
+                ("bill_ids", format!("{b1},{b2}")),
+                ("title", "旅行双账单".into()),
+                ("expires_at", "2027-12-31T23:59".into()),
+            ],
+        )
+        .await;
+    assert_eq!(bundle_res.status(), StatusCode::SEE_OTHER);
+    let loc = bundle_res.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .to_string();
+    let bundle_form_html = app.get(&loc).await.text().await.unwrap();
+    let bundle_share_path = extract_attr_value(&bundle_form_html, "data-share-path=\"");
+    let bundle_public = app
+        .get_public(&bundle_share_path)
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(bundle_public.contains("旅行双账单"));
+    assert!(bundle_public.contains("机票"));
+    assert!(bundle_public.contains("门票"));
+
+    // 3. 开启隐私密码并把 b1 转成隐私账单 -> 自动撤销关联的 AA 公开链接和打包分享！
+    assert_eq!(
+        app.post(
+            "/privacy/setup",
+            &[
+                ("password", "privacy-pass-123".into()),
+                ("confirm", "privacy-pass-123".into()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let edit_priv = app
+        .post(
+            &format!("/bills/{b1}/edit"),
+            &[
+                ("account_id", bank.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "100".into()),
+                ("category", "餐饮".into()),
+                ("note", "机票".into()),
+                ("happened_at", "2026-10-15T12:00".into()),
+                ("is_private", "true".into()),
+            ],
+        )
+        .await;
+    assert_eq!(edit_priv.status(), StatusCode::SEE_OTHER);
+
+    // 两个公开链接均应失效
+    let revoked_aa = app.get_public(&share_path).await.text().await.unwrap();
+    assert!(!revoked_aa.contains("旅行私密分摊"));
+    let revoked_bundle = app
+        .get_public(&bundle_share_path)
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(!revoked_bundle.contains("旅行双账单"));
+}

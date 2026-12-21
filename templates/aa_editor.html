@@ -1,0 +1,702 @@
+{% extends "base.html" %}
+{% block title %}{{ heading }} - Haruka{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+  <h1 class="text-xl font-bold">{{ heading }}</h1>
+  <div class="flex items-center gap-3 text-sm">
+    <a href="/aa/payment-methods" class="text-gray-600 hover:underline">管理收款方式</a>
+    <a href="{{ cancel_url }}" class="text-blue-600 hover:underline">返回</a>
+  </div>
+</div>
+
+<form id="aa-editor-form" method="post" action="{{ action }}" class="space-y-4">
+  <input type="hidden" id="aa-payload-json" name="payload_json" value="">
+
+  <!-- 1. 基本信息 & 分享设置 -->
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-3">
+    <h2 class="text-sm font-semibold">基本信息</h2>
+    <div class="grid grid-cols-1 md:grid-cols-12 gap-3">
+      <div class="md:col-span-6">
+        <label for="aa-title" class="block text-xs text-gray-500 mb-1">结算单标题</label>
+        <input id="aa-title" type="text" required maxlength="100" placeholder="例如：周五火锅、东京旅行 AA" class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm">
+      </div>
+      <div class="md:col-span-3">
+        <label for="aa-settle-currency" class="block text-xs text-gray-500 mb-1">结算收款币种</label>
+        <select id="aa-settle-currency" class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm bg-white">
+          {% for c in currencies %}
+          <option value="{{ c.code }}">{{ c.code }} · {{ c.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="md:col-span-3" data-utc-field>
+        <label for="aa-expires-at" class="block text-xs text-gray-500 mb-1">公开链接有效期（留空不过期）</label>
+        <input id="aa-expires-at" type="datetime-local" data-utc-picker data-utc-value="{{ expires_at }}" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm">
+        <input type="hidden" data-utc-target name="expires_at" value="{{ expires_at }}">
+      </div>
+    </div>
+    <div>
+      <label for="aa-note" class="block text-xs text-gray-500 mb-1">补充说明（可选，会展示在公开收款页）</label>
+      <input id="aa-note" type="text" maxlength="1000" placeholder="例如：按信用卡实际入账人民币折算，转完点一下已付款即可" class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm">
+    </div>
+    <div class="flex flex-wrap items-center gap-5 pt-1 text-xs text-gray-600">
+      <label class="inline-flex items-center gap-1.5 cursor-pointer">
+        <input id="aa-share-enabled" type="checkbox" name="share_enabled" value="true" {% if share_enabled %}checked{% endif %}>
+        开启公开收款链接（整单共用一个链接）
+      </label>
+      <label class="inline-flex items-center gap-1.5 cursor-pointer">
+        <input id="aa-require-password" type="checkbox">
+        按人密码查看（关闭时为快捷免密模式，对方只需选「我是谁」）
+      </label>
+    </div>
+  </section>
+
+  <!-- 2. 参与人 -->
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h2 class="text-sm font-semibold">参与人</h2>
+        <p id="aa-password-hint" class="text-xs text-gray-500 mt-0.5">免密模式：朋友打开链接直接点自己的名字就能看应付和收款码。</p>
+      </div>
+      <button type="button" id="aa-add-participant" class="border border-gray-300 text-gray-700 text-xs px-2.5 py-1 rounded hover:bg-gray-50">+ 添加参与人</button>
+    </div>
+    <div id="aa-participants-list" class="space-y-2"></div>
+  </section>
+
+  <!-- 3. 消费明细与折算 -->
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h2 class="text-sm font-semibold">消费明细（支持单笔或多笔，可逐笔勾选谁参与）</h2>
+        <p class="text-xs text-gray-500 mt-0.5">外币明细可点「按汇率折算」自动换算成结算币种，也可按信用卡实付手动改写；优惠填负数、小费/附加费填正数。</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <select id="aa-import-expense-select" class="border border-gray-300 rounded px-2 py-1 text-xs bg-white max-w-64">
+          <option value="">从已有支出账单追加…</option>
+        </select>
+        <button type="button" id="aa-import-expense-btn" class="border border-blue-300 text-blue-700 bg-blue-50 text-xs px-2.5 py-1 rounded hover:bg-blue-100">加入明细</button>
+        <button type="button" id="aa-add-manual-item" class="border border-gray-300 text-gray-700 text-xs px-2.5 py-1 rounded hover:bg-gray-50">+ 手工明细</button>
+      </div>
+    </div>
+    <div id="aa-items-list" class="space-y-3"></div>
+  </section>
+
+  <!-- 4. 收款方式选择 -->
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-2">
+    <div class="flex items-center justify-between gap-2">
+      <h2 class="text-sm font-semibold">展示给对方的收款方式</h2>
+      <a href="/aa/payment-methods" class="text-xs text-blue-600 hover:underline">+ 去配置收款码 / 文本</a>
+    </div>
+    <div id="aa-payment-methods-list" class="flex flex-wrap gap-2"></div>
+  </section>
+
+  <!-- 5. 实时汇总预览 -->
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="text-sm font-semibold">分摊汇总预览</h2>
+      <div class="text-sm">总计：<span id="aa-summary-total" class="font-mono font-semibold">0.00</span></div>
+    </div>
+    <div id="aa-summary-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"></div>
+    <p id="aa-editor-error" class="text-xs text-red-600" hidden></p>
+    <div class="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-gray-100">
+      <a href="{{ cancel_url }}" class="text-sm text-gray-600 hover:underline">取消</a>
+      <button type="submit" class="bg-blue-600 text-white text-sm px-5 py-2 rounded hover:bg-blue-700">保存 AA 结算单</button>
+    </div>
+  </section>
+</form>
+
+<script id="aa-initial-payload" type="application/json">{{ initial_payload_json|safe }}</script>
+<script id="aa-payment-methods-data" type="application/json">{{ payment_methods_json|safe }}</script>
+<script id="aa-expense-bills-data" type="application/json">{{ expense_bills_json|safe }}</script>
+<script id="aa-locked-keys-data" type="application/json">{{ locked_participant_keys_json|safe }}</script>
+<script>
+(() => {
+  const state = JSON.parse(document.getElementById('aa-initial-payload').textContent);
+  const paymentMethods = JSON.parse(document.getElementById('aa-payment-methods-data').textContent);
+  const expenseBills = JSON.parse(document.getElementById('aa-expense-bills-data').textContent);
+  const lockedKeys = new Set(JSON.parse(document.getElementById('aa-locked-keys-data').textContent));
+  const currencies = Array.from(document.getElementById('aa-settle-currency').options).map(o => o.value);
+
+  const form = document.getElementById('aa-editor-form');
+  const titleInput = document.getElementById('aa-title');
+  const currencySelect = document.getElementById('aa-settle-currency');
+  const noteInput = document.getElementById('aa-note');
+  const requirePwdCheckbox = document.getElementById('aa-require-password');
+  const passwordHint = document.getElementById('aa-password-hint');
+  const participantsEl = document.getElementById('aa-participants-list');
+  const itemsEl = document.getElementById('aa-items-list');
+  const pmListEl = document.getElementById('aa-payment-methods-list');
+  const summaryTotalEl = document.getElementById('aa-summary-total');
+  const summaryGridEl = document.getElementById('aa-summary-grid');
+  const errorEl = document.getElementById('aa-editor-error');
+  const importSelect = document.getElementById('aa-import-expense-select');
+
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmtCents = (cents) => (cents / 100).toFixed(2);
+  const fmtMoney = (cents, curr) => `${curr} ${fmtCents(cents)}`;
+  const parseCents = (val, allowNegative = false) => {
+    const t = String(val ?? '').trim();
+    if (!t) return 0;
+    const n = Number(t);
+    if (!Number.isFinite(n)) return NaN;
+    if (!allowNegative && n < 0) return NaN;
+    return Math.round(n * 100);
+  };
+  const randomCode = () => {
+    const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+    let out = '';
+    const arr = new Uint8Array(6);
+    crypto.getRandomValues(arr);
+    arr.forEach(b => { out += chars[b % chars.length]; });
+    return out;
+  };
+  const nextKey = (prefix, existing) => {
+    let i = existing.length + 1;
+    const set = new Set(existing);
+    while (set.has(`${prefix}${i}`)) i += 1;
+    return `${prefix}${i}`;
+  };
+
+  expenseBills.forEach(b => {
+    const opt = document.createElement('option');
+    opt.value = String(b.id);
+    opt.textContent = `${b.happened_at.slice(5, 16).replace('T', ' ')} · ${b.amount_display} · ${b.title}`;
+    importSelect.appendChild(opt);
+  });
+
+  titleInput.value = state.title || '';
+  currencySelect.value = state.settle_currency || 'CNY';
+  noteInput.value = state.note || '';
+  requirePwdCheckbox.checked = Boolean(state.require_password);
+
+  const updatePasswordHint = () => {
+    passwordHint.textContent = state.require_password
+      ? '密码模式：朋友打开链接后输入各自密码，只能看到自己的应付明细和收款方式。'
+      : '免密模式：平摊小单快捷流程，朋友打开链接直接选「我是谁」就能看应付和收款码。';
+  };
+
+  const computeSharesForItem = (item) => {
+    const finalCents = (item.settled_cents || 0) + (item.adjustment_cents || 0);
+    const validKeys = (item.participant_keys || []).filter(k => state.participants.some(p => p.key === k));
+    const map = {};
+    if (validKeys.length === 0 || finalCents <= 0) return { finalCents, shares: map, validKeys, customSum: 0 };
+    if (item.split_mode === 'custom') {
+      let sum = 0;
+      validKeys.forEach(k => {
+        const c = Math.max(0, Number((item.custom_amounts || {})[k] || 0));
+        map[k] = c;
+        sum += c;
+      });
+      return { finalCents, shares: map, validKeys, customSum: sum };
+    }
+    const base = Math.floor(finalCents / validKeys.length);
+    let rem = finalCents % validKeys.length;
+    const selfP = state.participants.find(p => p.is_self);
+    const order = [...validKeys];
+    if (selfP) {
+      const idx = order.indexOf(selfP.key);
+      if (idx > 0) {
+        order.splice(idx, 1);
+        order.unshift(selfP.key);
+      }
+    }
+    order.forEach(k => {
+      map[k] = base + (rem > 0 ? 1 : 0);
+      if (rem > 0) rem -= 1;
+    });
+    return { finalCents, shares: map, validKeys, customSum: finalCents };
+  };
+
+  const renderSummary = () => {
+    const totals = {};
+    const counts = {};
+    state.participants.forEach(p => { totals[p.key] = 0; counts[p.key] = 0; });
+    let grand = 0;
+    state.items.forEach(item => {
+      const { finalCents, shares } = computeSharesForItem(item);
+      if (finalCents > 0) grand += finalCents;
+      Object.entries(shares).forEach(([k, c]) => {
+        if (k in totals) {
+          totals[k] += c;
+          counts[k] += 1;
+        }
+      });
+    });
+    summaryTotalEl.textContent = fmtMoney(grand, state.settle_currency);
+    summaryGridEl.innerHTML = state.participants.map(p => {
+      const amt = fmtMoney(totals[p.key] || 0, state.settle_currency);
+      const badge = p.is_self
+        ? '<span class="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600">本人承担</span>'
+        : `<span class="rounded bg-blue-50 px-1.5 py-0.5 text-[11px] text-blue-700">应收</span>`;
+      return `<div class="rounded border border-gray-200 px-3 py-2 flex items-center justify-between gap-2">
+        <div>
+          <div class="text-sm font-medium">${esc(p.name || '未命名')} ${badge}</div>
+          <div class="text-[11px] text-gray-500">参与 ${counts[p.key] || 0} 笔</div>
+        </div>
+        <div class="font-mono text-sm font-semibold">${amt}</div>
+      </div>`;
+    }).join('');
+  };
+
+  const renderPaymentMethods = () => {
+    if (paymentMethods.length === 0) {
+      pmListEl.innerHTML = '<p class="text-xs text-gray-500">暂无收款方式，可先保存或点击右上角去上传微信/支付宝收款码和文字信息。</p>';
+      return;
+    }
+    const selected = new Set(state.payment_method_ids || []);
+    pmListEl.innerHTML = paymentMethods.map(m => {
+      const checked = selected.has(m.id);
+      const tags = [m.has_qr ? '图片码' : '', m.has_text ? '文本' : ''].filter(Boolean).join('+');
+      return `<label class="inline-flex items-center gap-1.5 rounded border ${checked ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-gray-300 text-gray-700'} px-2.5 py-1.5 text-xs cursor-pointer">
+        <input type="checkbox" data-pm-id="${m.id}" ${checked ? 'checked' : ''}>
+        <span>${esc(m.name)}</span>
+        ${tags ? `<span class="text-[10px] opacity-75">(${tags})</span>` : ''}
+      </label>`;
+    }).join('');
+    pmListEl.querySelectorAll('input[data-pm-id]').forEach(cb => {
+      cb.addEventListener('change', () => {
+        const id = Number(cb.dataset.pmId);
+        const set = new Set(state.payment_method_ids || []);
+        if (cb.checked) set.add(id); else set.delete(id);
+        state.payment_method_ids = Array.from(set);
+        renderPaymentMethods();
+      });
+    });
+  };
+
+  const renderParticipants = () => {
+    updatePasswordHint();
+    participantsEl.innerHTML = state.participants.map((p, idx) => {
+      const locked = lockedKeys.has(p.key);
+      return `<div class="flex flex-wrap items-center gap-2 rounded border border-gray-200 px-3 py-2">
+        <input type="text" data-p-name="${idx}" value="${esc(p.name)}" maxlength="40" placeholder="昵称" class="w-36 border border-gray-300 rounded px-2 py-1 text-sm">
+        <label class="inline-flex items-center gap-1 text-xs text-gray-600 cursor-pointer">
+          <input type="radio" name="aa-self-radio" data-p-self="${idx}" ${p.is_self ? 'checked' : ''}> 本人垫付
+        </label>
+        ${!p.is_self && state.require_password ? `
+          <div class="flex items-center gap-1.5 ml-auto sm:ml-2">
+            <span class="text-xs text-gray-500">密码</span>
+            <input type="text" data-p-pwd="${idx}" value="${esc(p.password || '')}" maxlength="40" placeholder="查看密码" class="w-28 border border-gray-300 rounded px-2 py-1 text-xs font-mono">
+            <button type="button" data-p-rand="${idx}" class="text-xs text-blue-600 hover:underline">随机</button>
+          </div>
+        ` : ''}
+        <div class="ml-auto flex items-center gap-2">
+          ${locked ? '<span class="text-[11px] text-green-700">已入账</span>' : (state.participants.length > 2 ? `<button type="button" data-p-del="${idx}" class="text-xs text-red-600 hover:underline">移除</button>` : '')}
+        </div>
+      </div>`;
+    }).join('');
+
+    participantsEl.querySelectorAll('input[data-p-name]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        state.participants[Number(inp.dataset.pName)].name = inp.value;
+        renderItems();
+        renderSummary();
+      });
+    });
+    participantsEl.querySelectorAll('input[data-p-self]').forEach(rad => {
+      rad.addEventListener('change', () => {
+        const idx = Number(rad.dataset.pSelf);
+        state.participants.forEach((p, i) => {
+          p.is_self = i === idx;
+          if (!p.is_self && !p.password) p.password = randomCode();
+        });
+        renderParticipants();
+        renderItems();
+        renderSummary();
+      });
+    });
+    participantsEl.querySelectorAll('input[data-p-pwd]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        state.participants[Number(inp.dataset.pPwd)].password = inp.value;
+      });
+    });
+    participantsEl.querySelectorAll('button[data-p-rand]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.pRand);
+        state.participants[idx].password = randomCode();
+        renderParticipants();
+      });
+    });
+    participantsEl.querySelectorAll('button[data-p-del]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.pDel);
+        const removed = state.participants[idx];
+        state.participants.splice(idx, 1);
+        state.items.forEach(item => {
+          item.participant_keys = (item.participant_keys || []).filter(k => k !== removed.key);
+          if (item.custom_amounts) delete item.custom_amounts[removed.key];
+        });
+        renderParticipants();
+        renderItems();
+        renderSummary();
+      });
+    });
+  };
+
+  const renderItems = () => {
+    itemsEl.innerHTML = state.items.map((item, idx) => {
+      const sameCurrency = item.original_currency === state.settle_currency;
+      const { finalCents, shares, customSum } = computeSharesForItem(item);
+      const customMismatch = item.split_mode === 'custom' && finalCents > 0 && customSum !== finalCents;
+      const currOpts = currencies.map(c => `<option value="${c}" ${c === item.original_currency ? 'selected' : ''}>${c}</option>`).join('');
+      const chips = state.participants.map(p => {
+        const active = (item.participant_keys || []).includes(p.key);
+        const shareStr = active && shares[p.key] !== undefined ? fmtCents(shares[p.key]) : '';
+        return `<button type="button" data-item-toggle="${idx}" data-p-key="${esc(p.key)}" class="rounded border px-2.5 py-1 text-xs transition-colors ${active ? 'border-blue-500 bg-blue-50 text-blue-700 font-medium' : 'border-gray-300 text-gray-500 hover:bg-gray-50'}">
+          ${esc(p.name || '未命名')}${shareStr ? ` · ${shareStr}` : ''}
+        </button>`;
+      }).join('');
+
+      const customInputs = item.split_mode === 'custom'
+        ? `<div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-gray-100">
+            ${(item.participant_keys || []).map(k => {
+              const p = state.participants.find(x => x.key === k);
+              if (!p) return '';
+              const v = (item.custom_amounts || {})[k] ?? 0;
+              return `<div>
+                <label class="block text-[11px] text-gray-500 mb-0.5">${esc(p.name)}（${state.settle_currency}）</label>
+                <input type="number" step="0.01" min="0" data-item-custom="${idx}" data-p-key="${esc(k)}" value="${fmtCents(v)}" class="w-full border border-gray-300 rounded px-2 py-1 text-xs font-mono">
+              </div>`;
+            }).join('')}
+          </div>
+          ${customMismatch ? `<p class="text-xs text-red-600">自定义合计 ${fmtMoney(customSum, state.settle_currency)} 与折算金额 ${fmtMoney(finalCents, state.settle_currency)} 不一致</p>` : ''}`
+        : '';
+
+      return `<div class="rounded-lg border border-gray-200 p-3 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 text-xs text-gray-500">
+            <span class="font-medium text-gray-700">明细 #${idx + 1}</span>
+            ${item.bill_id ? `<span class="rounded bg-blue-50 px-1.5 py-0.5 text-[11px] text-blue-700">关联账单 #${item.bill_id}</span>` : '<span class="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600">手工计算</span>'}
+          </div>
+          ${state.items.length > 1 ? `<button type="button" data-item-del="${idx}" class="text-xs text-red-600 hover:underline">删除明细</button>` : ''}
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+          <div class="sm:col-span-4">
+            <label class="block text-[11px] text-gray-500 mb-0.5">消费项目</label>
+            <input type="text" data-item-title="${idx}" value="${esc(item.title)}" maxlength="100" placeholder="例如：火锅、打车、奶茶" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm">
+          </div>
+          <div class="sm:col-span-2">
+            <label class="block text-[11px] text-gray-500 mb-0.5">原币种</label>
+            <select data-item-curr="${idx}" class="w-full border border-gray-300 rounded px-2 py-1.5 text-sm bg-white">${currOpts}</select>
+          </div>
+          <div class="sm:col-span-2">
+            <label class="block text-[11px] text-gray-500 mb-0.5">原金额</label>
+            <input type="number" step="0.01" min="0.01" data-item-orig="${idx}" value="${item.original_cents > 0 ? fmtCents(item.original_cents) : ''}" placeholder="0.00" class="w-full border border-gray-300 rounded px-2 py-1.5 text-sm font-mono">
+          </div>
+          <div class="sm:col-span-2">
+            <label class="block text-[11px] text-gray-500 mb-0.5">折算金额（${state.settle_currency}）</label>
+            <input type="number" step="0.01" min="0.01" data-item-settled="${idx}" value="${item.settled_cents > 0 ? fmtCents(item.settled_cents) : ''}" placeholder="0.00" ${sameCurrency ? 'readonly' : ''} class="w-full border border-gray-300 rounded px-2 py-1.5 text-sm font-mono ${sameCurrency ? 'bg-gray-50' : ''}">
+          </div>
+          <div class="sm:col-span-2">
+            <label class="block text-[11px] text-gray-500 mb-0.5">优惠(-) / 小费(+)</label>
+            <input type="number" step="0.01" data-item-adj="${idx}" value="${item.adjustment_cents ? fmtCents(item.adjustment_cents) : ''}" placeholder="0.00" class="w-full border border-gray-300 rounded px-2 py-1.5 text-sm font-mono">
+          </div>
+        </div>
+        ${!sameCurrency ? `
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <button type="button" data-item-fx="${idx}" class="border border-blue-300 text-blue-700 bg-blue-50 px-2 py-1 rounded hover:bg-blue-100">按汇率折算</button>
+            <input type="text" data-item-fxnote="${idx}" value="${esc(item.fx_note || '')}" placeholder="汇率说明（例如：按信用卡实付汇率）" class="flex-1 min-w-44 border border-gray-300 rounded px-2 py-1 text-xs">
+          </div>
+        ` : ''}
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-xs text-gray-500 mr-1">分摊人：</span>
+            ${chips}
+          </div>
+          <div class="flex items-center gap-2 text-xs">
+            <button type="button" data-item-all="${idx}" class="text-blue-600 hover:underline">全选</button>
+            <select data-item-mode="${idx}" class="border border-gray-300 rounded px-2 py-1 text-xs bg-white">
+              <option value="equal" ${item.split_mode !== 'custom' ? 'selected' : ''}>均摊</option>
+              <option value="custom" ${item.split_mode === 'custom' ? 'selected' : ''}>自定义金额</option>
+            </select>
+          </div>
+        </div>
+        ${customInputs}
+      </div>`;
+    }).join('');
+
+    itemsEl.querySelectorAll('input[data-item-title]').forEach(inp => {
+      inp.addEventListener('input', () => { state.items[Number(inp.dataset.itemTitle)].title = inp.value; });
+    });
+    itemsEl.querySelectorAll('select[data-item-curr]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const item = state.items[Number(sel.dataset.itemCurr)];
+        item.original_currency = sel.value;
+        if (item.original_currency === state.settle_currency) {
+          item.settled_cents = item.original_cents;
+          item.fx_note = '';
+        }
+        renderItems();
+        renderSummary();
+      });
+    });
+    itemsEl.querySelectorAll('input[data-item-orig]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const item = state.items[Number(inp.dataset.itemOrig)];
+        const c = parseCents(inp.value, false);
+        item.original_cents = Number.isNaN(c) ? 0 : c;
+        if (item.original_currency === state.settle_currency) {
+          item.settled_cents = item.original_cents;
+          const settledInput = itemsEl.querySelector(`input[data-item-settled="${inp.dataset.itemOrig}"]`);
+          if (settledInput) settledInput.value = item.settled_cents > 0 ? fmtCents(item.settled_cents) : '';
+        }
+        renderSummary();
+      });
+      inp.addEventListener('blur', () => renderItems());
+    });
+    itemsEl.querySelectorAll('input[data-item-settled]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const item = state.items[Number(inp.dataset.itemSettled)];
+        const c = parseCents(inp.value, false);
+        item.settled_cents = Number.isNaN(c) ? 0 : c;
+        renderSummary();
+      });
+      inp.addEventListener('blur', () => renderItems());
+    });
+    itemsEl.querySelectorAll('input[data-item-adj]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const item = state.items[Number(inp.dataset.itemAdj)];
+        const c = parseCents(inp.value, true);
+        item.adjustment_cents = Number.isNaN(c) ? 0 : c;
+        renderSummary();
+      });
+      inp.addEventListener('blur', () => renderItems());
+    });
+    itemsEl.querySelectorAll('input[data-item-fxnote]').forEach(inp => {
+      inp.addEventListener('input', () => { state.items[Number(inp.dataset.itemFxnote)].fx_note = inp.value; });
+    });
+    itemsEl.querySelectorAll('button[data-item-fx]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.dataset.itemFx);
+        const item = state.items[idx];
+        if (!item.original_cents) return;
+        btn.disabled = true;
+        btn.textContent = '换算中…';
+        try {
+          const url = `/aa/fx-quote?from=${encodeURIComponent(item.original_currency)}&to=${encodeURIComponent(state.settle_currency)}&amount=${encodeURIComponent(fmtCents(item.original_cents))}`;
+          const res = await fetch(url, { headers: { Accept: 'application/json' } });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            errorEl.textContent = data.error || '汇率获取失败，请手动输入折算金额';
+            errorEl.hidden = false;
+          } else {
+            errorEl.hidden = true;
+            item.settled_cents = data.settled_cents;
+            item.fx_note = data.rate_text || '';
+            renderItems();
+            renderSummary();
+          }
+        } catch {
+          errorEl.textContent = '汇率查询失败，请手动输入折算金额';
+          errorEl.hidden = false;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+    itemsEl.querySelectorAll('button[data-item-toggle]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.itemToggle);
+        const key = btn.dataset.pKey;
+        const item = state.items[idx];
+        const set = new Set(item.participant_keys || []);
+        if (set.has(key)) set.delete(key); else set.add(key);
+        item.participant_keys = state.participants.map(p => p.key).filter(k => set.has(k));
+        renderItems();
+        renderSummary();
+      });
+    });
+    itemsEl.querySelectorAll('button[data-item-all]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const item = state.items[Number(btn.dataset.itemAll)];
+        item.participant_keys = state.participants.map(p => p.key);
+        renderItems();
+        renderSummary();
+      });
+    });
+    itemsEl.querySelectorAll('select[data-item-mode]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const item = state.items[Number(sel.dataset.itemMode)];
+        if (sel.value === 'custom' && item.split_mode !== 'custom') {
+          const { shares } = computeSharesForItem(item);
+          item.custom_amounts = { ...shares };
+        }
+        item.split_mode = sel.value;
+        renderItems();
+        renderSummary();
+      });
+    });
+    itemsEl.querySelectorAll('input[data-item-custom]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const item = state.items[Number(inp.dataset.itemCustom)];
+        item.custom_amounts = item.custom_amounts || {};
+        const c = parseCents(inp.value, false);
+        item.custom_amounts[inp.dataset.pKey] = Number.isNaN(c) ? 0 : c;
+        renderSummary();
+      });
+      inp.addEventListener('blur', () => renderItems());
+    });
+    itemsEl.querySelectorAll('button[data-item-del]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.items.splice(Number(btn.dataset.itemDel), 1);
+        renderItems();
+        renderSummary();
+      });
+    });
+  };
+
+  titleInput.addEventListener('input', () => { state.title = titleInput.value; });
+  noteInput.addEventListener('input', () => { state.note = noteInput.value; });
+  currencySelect.addEventListener('change', () => {
+    state.settle_currency = currencySelect.value;
+    state.items.forEach(item => {
+      if (item.original_currency === state.settle_currency) {
+        item.settled_cents = item.original_cents;
+        item.fx_note = '';
+      }
+    });
+    renderItems();
+    renderSummary();
+  });
+  requirePwdCheckbox.addEventListener('change', () => {
+    state.require_password = requirePwdCheckbox.checked;
+    if (state.require_password) {
+      state.participants.forEach(p => {
+        if (!p.is_self && !p.password) p.password = randomCode();
+      });
+    }
+    renderParticipants();
+  });
+
+  document.getElementById('aa-add-participant').addEventListener('click', () => {
+    const key = nextKey('p', state.participants.map(p => p.key));
+    const nonSelfCount = state.participants.filter(p => !p.is_self).length;
+    state.participants.push({
+      key,
+      name: `朋友 ${nonSelfCount + 1}`,
+      is_self: false,
+      password: randomCode(),
+    });
+    state.items.forEach(item => {
+      if (item.split_mode !== 'custom') {
+        item.participant_keys = [...(item.participant_keys || []), key];
+      }
+    });
+    renderParticipants();
+    renderItems();
+    renderSummary();
+  });
+
+  document.getElementById('aa-add-manual-item').addEventListener('click', () => {
+    const key = nextKey('i', state.items.map(i => i.key));
+    state.items.push({
+      key,
+      bill_id: null,
+      title: '',
+      original_currency: state.settle_currency,
+      original_cents: 0,
+      settled_cents: 0,
+      fx_note: '',
+      adjustment_cents: 0,
+      split_mode: 'equal',
+      participant_keys: state.participants.map(p => p.key),
+      custom_amounts: {},
+    });
+    renderItems();
+    renderSummary();
+  });
+
+  document.getElementById('aa-import-expense-btn').addEventListener('click', async () => {
+    const billId = Number(importSelect.value);
+    if (!billId) return;
+    const exp = expenseBills.find(b => b.id === billId);
+    if (!exp) return;
+    const key = nextKey('i', state.items.map(i => i.key));
+    const item = {
+      key,
+      bill_id: exp.id,
+      title: exp.title,
+      original_currency: exp.currency,
+      original_cents: exp.cents,
+      settled_cents: exp.cents,
+      fx_note: '',
+      adjustment_cents: 0,
+      split_mode: 'equal',
+      participant_keys: state.participants.map(p => p.key),
+      custom_amounts: {},
+    };
+    if (exp.currency !== state.settle_currency) {
+      try {
+        const res = await fetch(`/aa/fx-quote?from=${encodeURIComponent(exp.currency)}&to=${encodeURIComponent(state.settle_currency)}&amount=${encodeURIComponent(fmtCents(exp.cents))}`, { headers: { Accept: 'application/json' } });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          item.settled_cents = data.settled_cents;
+          item.fx_note = data.rate_text || '';
+        }
+      } catch {}
+    }
+    if (state.items.length === 1 && !state.items[0].bill_id && !state.items[0].title && !state.items[0].original_cents) {
+      state.items[0] = item;
+    } else {
+      state.items.push(item);
+    }
+    if (!state.title.trim()) {
+      state.title = exp.title;
+      titleInput.value = state.title;
+    }
+    importSelect.value = '';
+    renderItems();
+    renderSummary();
+  });
+
+  form.addEventListener('submit', (event) => {
+    errorEl.hidden = true;
+    state.title = titleInput.value.trim();
+    state.note = noteInput.value.trim();
+    state.settle_currency = currencySelect.value;
+    state.require_password = requirePwdCheckbox.checked;
+    if (!state.title) {
+      event.preventDefault();
+      errorEl.textContent = '请填写结算单标题';
+      errorEl.hidden = false;
+      return;
+    }
+    for (let i = 0; i < state.items.length; i += 1) {
+      const it = state.items[i];
+      if (!it.title || !it.title.trim()) {
+        event.preventDefault();
+        errorEl.textContent = `请填写第 ${i + 1} 条明细的消费项目`;
+        errorEl.hidden = false;
+        return;
+      }
+      if (!it.original_cents || !it.settled_cents) {
+        event.preventDefault();
+        errorEl.textContent = `请填写明细「${it.title}」的金额`;
+        errorEl.hidden = false;
+        return;
+      }
+      if (!it.participant_keys || it.participant_keys.length === 0) {
+        event.preventDefault();
+        errorEl.textContent = `请至少为明细「${it.title}」勾选 1 位分摊人`;
+        errorEl.hidden = false;
+        return;
+      }
+      if (it.split_mode === 'custom') {
+        const { finalCents, customSum } = computeSharesForItem(it);
+        if (customSum !== finalCents) {
+          event.preventDefault();
+          errorEl.textContent = `明细「${it.title}」自定义分摊合计与折算金额不一致`;
+          errorEl.hidden = false;
+          return;
+        }
+      }
+    }
+    document.getElementById('aa-payload-json').value = JSON.stringify(state);
+  });
+
+  renderParticipants();
+  renderItems();
+  renderPaymentMethods();
+  renderSummary();
+})();
+</script>
+{% endblock %}

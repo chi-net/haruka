@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}收款方式管理 - Haruka{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+  <div>
+    <h1 class="text-xl font-bold">AA 收款方式</h1>
+    <p class="text-xs text-gray-500 mt-1">自定义上传微信/支付宝/商家收款码图片，或填写纯文本收款信息（如 FPS ID、银行卡、手机号）。所有图片和文字均加密存库。</p>
+  </div>
+  <a href="/aa" class="text-sm text-blue-600 hover:underline">返回 AA 结算</a>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+  <form method="post" action="{% match editing %}{% when Some with (item) %}/aa/payment-methods/{{ item.id }}/edit{% when None %}/aa/payment-methods{% endmatch %}" class="lg:col-span-5 bg-white rounded-lg border border-gray-200 p-4 space-y-3" data-pm-form>
+    <div class="flex items-center justify-between">
+      <h2 class="text-sm font-semibold">{% if editing.is_some() %}编辑收款方式{% else %}新增收款方式{% endif %}</h2>
+      {% if editing.is_some() %}<a href="/aa/payment-methods" class="text-xs text-gray-500 hover:underline">取消编辑</a>{% endif %}
+    </div>
+    <div>
+      <label for="pm-name" class="block text-xs text-gray-500 mb-1">名称</label>
+      <input id="pm-name" name="name" required maxlength="60" value="{% match editing %}{% when Some with (item) %}{{ item.name }}{% when None %}{% endmatch %}" placeholder="例如：微信、微信商家、支付宝、FPS" class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm">
+    </div>
+    <div>
+      <label for="pm-account" class="block text-xs text-gray-500 mb-1">默认入账账户（可选，确认收款时自动预选）</label>
+      <select id="pm-account" name="default_account_id" class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm bg-white">
+        <option value="">不绑定默认账户</option>
+        {% for acc in accounts %}
+        <option value="{{ acc.id }}" {% match editing %}{% when Some with (item) %}{% if item.default_account_id == acc.id %}selected{% endif %}{% when None %}{% endmatch %}>{{ acc.name }}（{{ acc.currency }}）</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label for="pm-qr-file" class="block text-xs text-gray-500 mb-1">收款码图片（可选，PNG / JPG / WebP，≤ 2 MB）</label>
+      <input id="pm-qr-file" type="file" accept="image/png,image/jpeg,image/webp" class="w-full text-xs text-gray-600 file:mr-3 file:rounded file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-blue-700">
+      <input id="pm-qr-data" type="hidden" name="qr_data_url" value="">
+      <div id="pm-qr-preview-wrap" class="mt-2 hidden">
+        <img id="pm-qr-preview" alt="新收款码预览" class="max-h-44 rounded border border-gray-200">
+      </div>
+      {% match editing %}
+      {% when Some with (item) %}
+      {% if item.has_qr %}
+      <div class="mt-2 flex items-start gap-3">
+        <img src="/aa/payment-methods/{{ item.id }}/qr" alt="{{ item.name }}" class="max-h-32 rounded border border-gray-200">
+        <label class="inline-flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer mt-1">
+          <input type="checkbox" name="clear_qr" value="true"> 删除当前图片
+        </label>
+      </div>
+      {% endif %}
+      {% when None %}
+      {% endmatch %}
+    </div>
+    <div>
+      <label for="pm-detail" class="block text-xs text-gray-500 mb-1">纯文本收款信息 / 备注（可选，公开页支持一键复制）</label>
+      <textarea id="pm-detail" name="detail_text" rows="3" maxlength="2000" placeholder="例如：&#10;FPS ID: 1234567&#10;或 户名 / 银行卡号 / 手机号" class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm">{% match editing %}{% when Some with (item) %}{{ item.detail_text }}{% when None %}{% endmatch %}</textarea>
+    </div>
+    <label class="inline-flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+      <input type="checkbox" name="is_default" value="true" {% match editing %}{% when Some with (item) %}{% if item.is_default %}checked{% endif %}{% when None %}checked{% endmatch %}>
+      新建 AA 结算单时默认勾选
+    </label>
+    <p id="pm-qr-error" class="text-xs text-red-600 hidden"></p>
+    <div class="pt-1">
+      <button type="submit" class="bg-blue-600 text-white text-sm px-4 py-1.5 rounded hover:bg-blue-700">{% if editing.is_some() %}保存修改{% else %}添加收款方式{% endif %}</button>
+    </div>
+  </form>
+
+  <div class="lg:col-span-7 space-y-3">
+    {% if methods.is_empty() %}
+    <div class="bg-white rounded-lg border border-gray-200 p-6 text-center text-sm text-gray-500">
+      还没有配置收款方式。在左侧上传微信/支付宝收款码或填写纯文本信息后，发起 AA 结算即可直接勾选展示。
+    </div>
+    {% else %}
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {% for method in methods %}
+      <div class="bg-white rounded-lg border border-gray-200 p-4 flex flex-col justify-between gap-3">
+        <div class="space-y-2">
+          <div class="flex items-start justify-between gap-2">
+            <div class="font-medium text-sm">{{ method.name }}</div>
+            {% if method.is_default %}<span class="rounded bg-blue-50 px-1.5 py-0.5 text-[11px] text-blue-700">默认</span>{% endif %}
+          </div>
+          {% if !method.default_account_name.is_empty() %}
+          <p class="text-xs text-gray-500">默认入账：{{ method.default_account_name }}</p>
+          {% endif %}
+          {% if method.has_qr %}
+          <div class="pt-1">
+            <img src="/aa/payment-methods/{{ method.id }}/qr" alt="{{ method.name }}" class="max-h-44 rounded border border-gray-200 bg-white">
+          </div>
+          {% endif %}
+          {% if !method.detail_text.is_empty() %}
+          <pre class="whitespace-pre-wrap break-all rounded bg-gray-50 border border-gray-100 p-2 text-xs text-gray-700 font-mono">{{ method.detail_text }}</pre>
+          {% endif %}
+        </div>
+        <div class="flex items-center justify-end gap-3 pt-2 border-t border-gray-100 text-xs">
+          <a href="/aa/payment-methods/{{ method.id }}/edit" class="text-blue-600 hover:underline">编辑</a>
+          <form method="post" action="/aa/payment-methods/{{ method.id }}/delete" class="inline" hx-confirm="确认删除收款方式「{{ method.name }}」？已生成的公开快照不受影响。">
+            <button type="submit" class="text-red-600 hover:underline">删除</button>
+          </form>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+</div>
+<script>
+(() => {
+  const fileInput = document.getElementById('pm-qr-file');
+  const dataInput = document.getElementById('pm-qr-data');
+  const previewWrap = document.getElementById('pm-qr-preview-wrap');
+  const previewImg = document.getElementById('pm-qr-preview');
+  const errorEl = document.getElementById('pm-qr-error');
+  if (!fileInput || !dataInput) return;
+  const showError = (msg) => {
+    if (!errorEl) return;
+    errorEl.textContent = msg;
+    errorEl.classList.toggle('hidden', !msg);
+  };
+  fileInput.addEventListener('change', () => {
+    showError('');
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) {
+      dataInput.value = '';
+      previewWrap?.classList.add('hidden');
+      return;
+    }
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      showError('仅支持 PNG、JPG 或 WebP 图片');
+      fileInput.value = '';
+      dataInput.value = '';
+      previewWrap?.classList.add('hidden');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      showError('图片不能超过 2 MB');
+      fileInput.value = '';
+      dataInput.value = '';
+      previewWrap?.classList.add('hidden');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      dataInput.value = result;
+      if (previewImg && previewWrap && result) {
+        previewImg.src = result;
+        previewWrap.classList.remove('hidden');
+      }
+    };
+    reader.readAsDataURL(file);
+  });
+})();
+</script>
+{% endblock %}

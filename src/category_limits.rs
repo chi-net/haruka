@@ -153,7 +153,10 @@ pub(crate) fn statuses<'a>(
     let bills: Vec<_> = bills.into_iter().collect();
     let refunds = crate::handlers::refunds::RefundTotals::new(dek, bills.iter().copied());
     for bill in bills {
-        if bill.kind != "expense" || refunds.status(dek, bill) == "已退款" {
+        if bill.kind != "expense"
+            || refunds.status(dek, bill) == "已退款"
+            || (refunds.has_aa_incomes(bill.id) && refunds.amount(dek, bill) == 0)
+        {
             continue;
         }
         let Some(id) = bill.category_id.filter(|id| *id > 0) else {

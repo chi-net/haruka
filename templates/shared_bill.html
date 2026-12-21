@@ -1,6 +1,28 @@
 {% extends "public_share_base.html" %}
-{% block title %}{{ bill.kind }}账单 - Haruka{% endblock %}
+{% block title %}{% if !bill.title.is_empty() %}{{ bill.title }}{% else %}{{ bill.kind }}账单{% endif %} - Haruka{% endblock %}
 {% block content %}
+{% if !bill.items.is_empty() %}
+<article class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+  <header class="px-5 py-4 border-b border-gray-100">
+    <div class="flex items-center justify-between gap-3">
+      <div><p class="text-xs text-gray-500">打包分享的账单</p><h1 class="text-lg font-semibold mt-1">{% if !bill.title.is_empty() %}{{ bill.title }}{% else %}多笔账单{% endif %}</h1></div>
+      <div class="text-xs text-gray-500">共 {{ bill.items.len() }} 笔</div>
+    </div>
+  </header>
+  <ul class="divide-y divide-gray-100">
+    {% for item in bill.items %}
+    <li class="px-5 py-3.5 space-y-1">
+      <div class="flex items-center justify-between gap-3">
+        <div class="text-sm font-medium">{{ item.category }}<span class="ml-1.5 text-xs font-normal text-gray-500">{{ item.kind }}</span></div>
+        <div class="font-mono text-sm font-semibold {% if item.kind == "收入" %}text-green-600{% else %}text-red-600{% endif %}">{{ item.amount }}</div>
+      </div>
+      <div class="text-xs text-gray-500">{{ item.account }} · <time data-utc-time="{{ item.happened_at }}">{{ item.happened_at }}</time></div>
+      {% if !item.note.is_empty() %}<p class="text-xs text-gray-600 whitespace-pre-wrap break-words">{{ item.note }}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</article>
+{% else %}
 <article class="bg-white rounded-lg border border-gray-200 overflow-hidden">
   <header class="px-5 py-4 border-b border-gray-100">
     <div class="flex items-center justify-between gap-3">
@@ -15,4 +37,5 @@
     {% if !bill.note.is_empty() %}<div class="px-5 py-3"><dt class="text-xs text-gray-500">备注</dt><dd class="text-sm mt-1 whitespace-pre-wrap break-words">{{ bill.note }}</dd></div>{% endif %}
   </dl>
 </article>
+{% endif %}
 {% endblock %}

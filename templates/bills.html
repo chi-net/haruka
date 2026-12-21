@@ -12,6 +12,8 @@
     <button type="button" data-privacy-lock class="border border-gray-300 rounded px-3 py-1.5 text-sm">立即锁定隐私模式</button>
     <a href="/bills/new" class="bg-blue-600 text-white text-sm px-3 py-1.5 rounded">记一笔</a>
     {% else %}
+    <button type="button" id="bills-multiselect-toggle" class="border border-gray-300 text-gray-700 text-sm px-3 py-1.5 rounded hover:bg-gray-50">多选</button>
+    <a href="/aa" class="border border-gray-300 text-gray-700 text-sm px-3 py-1.5 rounded hover:bg-gray-50">AA 结算</a>
     <form method="get" action="{{ export_action }}" hx-boost="false">
       <input type="hidden" name="mode" value="{{ search_mode }}">
       <input type="hidden" name="start_date" value="{{ start_date }}">
@@ -100,10 +102,26 @@
 {% if records.is_empty() %}
 <p class="text-gray-500 text-sm">{% if has_filters %}没有符合搜索条件的账单或资金流水。{% else %}还没有账单或资金流水。{% endif %}</p>
 {% else %}
+{% if !private_mode %}
+<div id="bills-batch-bar" hidden class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-sm">
+  <div class="flex flex-wrap items-center gap-3">
+    <span class="font-medium text-blue-800">已选 <span id="bills-selected-count" class="font-mono">0</span> 笔账单</span>
+    <button type="button" id="bills-select-all" class="text-xs text-blue-700 hover:underline">全选本页账单</button>
+    <button type="button" id="bills-select-clear" class="text-xs text-gray-600 hover:underline">清空选择</button>
+  </div>
+  <div class="flex flex-wrap items-center gap-2">
+    <button type="button" id="bills-batch-aa" class="bg-blue-600 text-white text-xs px-3 py-1.5 rounded hover:bg-blue-700">发起 AA 结算</button>
+    <button type="button" id="bills-batch-share" class="border border-blue-300 bg-white text-blue-700 text-xs px-3 py-1.5 rounded hover:bg-blue-50">打包分享</button>
+    <button type="button" id="bills-multiselect-exit" class="text-xs text-gray-600 hover:underline px-1">退出多选</button>
+  </div>
+</div>
+<p id="bills-batch-error" hidden class="mb-3 text-xs text-red-600"></p>
+{% endif %}
 <div class="bg-white rounded-lg border border-gray-200 overflow-x-auto">
 <table class="w-full text-sm">
   <thead class="bg-gray-50 text-gray-500">
     <tr>
+      {% if !private_mode %}<th data-select-col hidden class="w-9 px-2 py-2 text-center"><span class="sr-only">选择</span></th>{% endif %}
       <th class="text-left px-3 py-2 font-medium whitespace-nowrap">时间</th>
       <th class="text-left px-3 py-2 font-medium whitespace-nowrap">类型</th>
       <th class="text-left px-3 py-2 font-medium whitespace-nowrap">账户</th>
@@ -116,6 +134,13 @@
   <tbody class="divide-y divide-gray-100">
     {% for record in records %}
     <tr {% if record.bill_id > 0 %}id="bill-{{ record.bill_id }}"{% endif %} class="transition-colors">
+      {% if !private_mode %}
+      <td data-select-col hidden class="w-9 px-2 py-2 text-center">
+        {% if record.bill_id > 0 %}
+        <input type="checkbox" data-bill-select value="{{ record.bill_id }}" data-is-expense="{% if record.is_expense %}1{% else %}0{% endif %}" aria-label="选择账单 #{{ record.bill_id }}">
+        {% endif %}
+      </td>
+      {% endif %}
       <td class="px-3 py-2 text-gray-500 whitespace-nowrap"><time data-utc-time="{{ record.happened_at }}">{{ record.happened_at }}</time></td>
       <td class="px-3 py-2 whitespace-nowrap">
         <span>{{ record.record_type }}</span>
@@ -167,6 +192,9 @@
             {% endif %}
             {% if !record.share_url.is_empty() %}
             <a href="{{ record.share_url }}" class="block px-3 py-1.5 text-left text-sm text-gray-700 hover:bg-gray-100">分享</a>
+            {% endif %}
+            {% if !private_mode && record.bill_id > 0 && record.is_expense %}
+            <a href="/aa/new?bill_ids={{ record.bill_id }}" class="block px-3 py-1.5 text-left text-sm text-blue-600 hover:bg-gray-100">AA 结算</a>
             {% endif %}
             {% if !record.refund_url.is_empty() %}
             <a href="{{ record.refund_url }}" class="block px-3 py-1.5 text-left text-sm text-gray-700 hover:bg-gray-100">退款</a>
@@ -256,6 +284,66 @@
     window.addEventListener('scroll', () => closeRowActions(null), true);
     window.addEventListener('resize', () => closeRowActions(null));
   }
+
+  const toggleBtn = document.getElementById('bills-multiselect-toggle');
+  const exitBtn = document.getElementById('bills-multiselect-exit');
+  const batchBar = document.getElementById('bills-batch-bar');
+  const batchError = document.getElementById('bills-batch-error');
+  const countEl = document.getElementById('bills-selected-count');
+  const selectCols = () => document.querySelectorAll('[data-select-col]');
+  const checkboxes = () => Array.from(document.querySelectorAll('input[data-bill-select]'));
+  let selecting = false;
+  const showBatchError = (msg) => {
+    if (!batchError) return;
+    batchError.textContent = msg;
+    batchError.hidden = !msg;
+  };
+  const updateSelectedCount = () => {
+    const checked = checkboxes().filter(cb => cb.checked);
+    if (countEl) countEl.textContent = String(checked.length);
+    showBatchError('');
+  };
+  const setSelecting = (next) => {
+    selecting = next;
+    selectCols().forEach(el => { el.hidden = !selecting; });
+    if (batchBar) {
+      batchBar.hidden = !selecting;
+      batchBar.classList.toggle('flex', selecting);
+    }
+    if (toggleBtn) toggleBtn.textContent = selecting ? '取消多选' : '多选';
+    if (!selecting) {
+      checkboxes().forEach(cb => { cb.checked = false; });
+      updateSelectedCount();
+    }
+  };
+  toggleBtn?.addEventListener('click', () => setSelecting(!selecting));
+  exitBtn?.addEventListener('click', () => setSelecting(false));
+  document.getElementById('bills-select-all')?.addEventListener('click', () => {
+    checkboxes().forEach(cb => { cb.checked = true; });
+    updateSelectedCount();
+  });
+  document.getElementById('bills-select-clear')?.addEventListener('click', () => {
+    checkboxes().forEach(cb => { cb.checked = false; });
+    updateSelectedCount();
+  });
+  checkboxes().forEach(cb => cb.addEventListener('change', updateSelectedCount));
+  document.getElementById('bills-batch-aa')?.addEventListener('click', () => {
+    const checked = checkboxes().filter(cb => cb.checked);
+    const expenseIds = checked.filter(cb => cb.dataset.isExpense === '1').map(cb => cb.value);
+    if (expenseIds.length === 0) {
+      showBatchError('发起 AA 结算请至少勾选 1 笔支出账单');
+      return;
+    }
+    window.location.href = `/aa/new?bill_ids=${encodeURIComponent(expenseIds.join(','))}`;
+  });
+  document.getElementById('bills-batch-share')?.addEventListener('click', () => {
+    const ids = checkboxes().filter(cb => cb.checked).map(cb => cb.value);
+    if (ids.length === 0) {
+      showBatchError('打包分享请至少勾选 1 笔账单');
+      return;
+    }
+    window.location.href = `/bills/share-bundle?bill_ids=${encodeURIComponent(ids.join(','))}`;
+  });
 })();
 </script>
 {% endblock %}

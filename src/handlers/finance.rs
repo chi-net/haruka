@@ -242,6 +242,7 @@ async fn infer_income(
     let records: Vec<_> = bill::Entity::find()
         .filter(bill::Column::Kind.eq("income"))
         .filter(bill::Column::RefundOfBillId.is_null())
+        .filter(bill::Column::AaOfBillId.is_null())
         .all(&state.db)
         .await
         .map_err(err500)?

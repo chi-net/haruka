@@ -8,8 +8,8 @@ use axum::{
 use chrono::{Datelike, Duration, NaiveDateTime};
 use rust_decimal::{prelude::ToPrimitive, Decimal};
 use sea_orm::{
-    sea_query::Expr, ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel,
-    QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
+    sea_query::Expr, ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait,
+    IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -2732,11 +2732,17 @@ pub async fn update(
         }
     }
     if parsed.is_private {
+        let bundle_needle = format!(",{id},");
         bill_share::Entity::delete_many()
-            .filter(bill_share::Column::SourceBillId.eq(id))
+            .filter(
+                Condition::any()
+                    .add(bill_share::Column::SourceBillId.eq(id))
+                    .add(bill_share::Column::SourceBillIds.contains(&bundle_needle)),
+            )
             .exec(&transaction)
             .await
             .map_err(err500)?;
+        super::aa::revoke_public_shares_for_bill_on(&transaction, id).await?;
     }
     transaction.commit().await.map_err(err500)?;
     Ok(Redirect::to(if parsed.is_private {

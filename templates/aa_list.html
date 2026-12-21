@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}AA 结算 - Haruka{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+  <div>
+    <h1 class="text-xl font-bold">AA 结算</h1>
+    <p class="text-xs text-gray-500 mt-1">支持单笔或多笔消费合算、跨币种汇率折算、展示微信/支付宝收款码与纯文本收款方式，核实到账后再入账。</p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2">
+    <a href="/aa/payment-methods" class="border border-gray-300 text-gray-700 text-sm px-3 py-1.5 rounded hover:bg-gray-50">收款方式（{{ payment_method_count }}）</a>
+    <a href="/aa/new" class="bg-blue-600 text-white text-sm px-3.5 py-1.5 rounded hover:bg-blue-700">新建 AA 结算</a>
+  </div>
+</div>
+
+{% if splits.is_empty() %}
+<div class="bg-white rounded-lg border border-gray-200 p-8 text-center space-y-3">
+  <p class="text-sm text-gray-500">还没有 AA 结算单。</p>
+  <p class="text-xs text-gray-400">可以直接新建，或在「账单」页开启多选，把几笔垫付支出打包发起 AA 结算。</p>
+  <div class="flex items-center justify-center gap-3 pt-1">
+    <a href="/aa/payment-methods" class="border border-gray-300 text-gray-700 text-sm px-3 py-1.5 rounded hover:bg-gray-50">先配置收款方式</a>
+    <a href="/aa/new" class="bg-blue-600 text-white text-sm px-3.5 py-1.5 rounded hover:bg-blue-700">新建 AA 结算</a>
+  </div>
+</div>
+{% else %}
+<div class="bg-white rounded-lg border border-gray-200 overflow-x-auto">
+  <table class="w-full text-sm">
+    <thead class="bg-gray-50 text-gray-500">
+      <tr>
+        <th class="text-left px-3 py-2 font-medium whitespace-nowrap">标题</th>
+        <th class="text-left px-3 py-2 font-medium whitespace-nowrap">明细 / 收款进度</th>
+        <th class="text-left px-3 py-2 font-medium whitespace-nowrap">分享方式</th>
+        <th class="text-right px-3 py-2 font-medium whitespace-nowrap">总金额</th>
+        <th class="text-left px-3 py-2 font-medium whitespace-nowrap">创建时间</th>
+        <th class="text-right px-3 py-2 font-medium whitespace-nowrap">操作</th>
+      </tr>
+    </thead>
+    <tbody class="divide-y divide-gray-100">
+      {% for item in splits %}
+      <tr>
+        <td class="px-3 py-2.5 font-medium">
+          <a href="/aa/{{ item.id }}" class="text-blue-600 hover:underline">{{ item.title }}</a>
+        </td>
+        <td class="px-3 py-2.5 whitespace-nowrap">
+          <span class="text-gray-600">{{ item.item_count }} 笔 · 已入账 {{ item.confirmed_count }}/{{ item.other_count }} 人</span>
+          {% if item.claimed_count > 0 %}
+          <span class="ml-1.5 rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-xs text-amber-700">{{ item.claimed_count }} 人待核实</span>
+          {% else if item.status == "settled" %}
+          <span class="ml-1.5 rounded bg-green-50 border border-green-200 px-1.5 py-0.5 text-xs text-green-700">已结清</span>
+          {% endif %}
+        </td>
+        <td class="px-3 py-2.5 text-xs text-gray-500 whitespace-nowrap">
+          {% if item.share_enabled %}
+            {% if item.require_password %}公开链接（按人密码）{% else %}公开链接（免密点选）{% endif %}
+          {% else %}
+            仅本地
+          {% endif %}
+        </td>
+        <td class="px-3 py-2.5 text-right font-mono whitespace-nowrap">{{ item.total_amount }}</td>
+        <td class="px-3 py-2.5 text-xs text-gray-500 whitespace-nowrap"><time data-utc-time="{{ item.created_at }}">{{ item.created_at }}</time></td>
+        <td class="px-3 py-2.5 text-right whitespace-nowrap space-x-2.5">
+          <a href="/aa/{{ item.id }}" class="text-blue-600 hover:underline">查看</a>
+          <a href="/aa/{{ item.id }}/edit" class="text-gray-600 hover:underline">编辑</a>
+          <form method="post" action="/aa/{{ item.id }}/delete" class="inline" hx-confirm="确认删除 AA 结算单「{{ item.title }}」？已入账的收入账单不会被删除。">
+            <button type="submit" class="text-red-600 hover:underline">删除</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

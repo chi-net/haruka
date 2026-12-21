@@ -66,6 +66,16 @@ struct BillShareTemplate {
 }
 
 #[derive(Template)]
+#[template(path = "bill_share_bundle.html")]
+struct BillShareBundleTemplate {
+    bill_ids_csv: String,
+    bills: Vec<BillSummaryView>,
+    default_title: String,
+    default_expires_at: String,
+    created_path: String,
+}
+
+#[derive(Template)]
 #[template(path = "shares.html")]
 struct SharesTemplate {
     shares: Vec<ShareView>,
@@ -88,6 +98,16 @@ struct SharedBillUnlockTemplate {
 #[template(path = "shared_bill_unavailable.html")]
 struct SharedBillUnavailableTemplate {}
 
+#[derive(Clone, Serialize, Deserialize)]
+struct SharedBillItem {
+    kind: String,
+    amount: String,
+    account: String,
+    category: String,
+    note: String,
+    happened_at: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct SharedBillSnapshot {
     version: u8,
@@ -97,6 +117,30 @@ struct SharedBillSnapshot {
     category: String,
     note: String,
     happened_at: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    items: Vec<SharedBillItem>,
+}
+
+#[derive(Default, Deserialize)]
+pub struct BundleShareQuery {
+    #[serde(default)]
+    bill_ids: String,
+    #[serde(default)]
+    created: i64,
+}
+
+#[derive(Deserialize)]
+pub struct CreateBundleShareForm {
+    bill_ids: String,
+    #[serde(default)]
+    title: String,
+    expires_at: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    confirm: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -277,7 +321,163 @@ fn snapshot_from_view(view: &BillSummaryView) -> SharedBillSnapshot {
         category: view.category.clone(),
         note: view.note.clone(),
         happened_at: view.happened_at.clone(),
+        title: String::new(),
+        items: Vec::new(),
     }
+}
+
+fn parse_bill_ids(raw: &str) -> HandlerResult<Vec<i64>> {
+    let mut ids = Vec::new();
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let id = trimmed
+            .parse::<i64>()
+            .map_err(|_| bad_request("账单编号无效"))?;
+        if id <= 0 {
+            return Err(bad_request("账单编号无效"));
+        }
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return Err(bad_request("请至少选择 1 笔账单"));
+    }
+    if ids.len() > 100 {
+        return Err(bad_request("单次打包分享最多选择 100 笔账单"));
+    }
+    Ok(ids)
+}
+
+pub async fn bundle_share_form(
+    State(state): State<AppState>,
+    Extension(SessionDek(dek)): Extension<SessionDek>,
+    Query(query): Query<BundleShareQuery>,
+) -> HandlerResult<Html<String>> {
+    let ids = parse_bill_ids(&query.bill_ids)?;
+    let mut bills = Vec::with_capacity(ids.len());
+    for bill_id in &ids {
+        let (view, _) = bill_summary(&state, &dek, *bill_id).await?;
+        bills.push(view);
+    }
+    let created_path = if query.created > 0 {
+        share_views(&state, &dek)
+            .await?
+            .into_iter()
+            .find(|s| s.id == query.created)
+            .map(|s| s.path)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let default_title = format!("打包分享（{} 笔账单）", bills.len());
+    let bill_ids_csv = ids
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let html = BillShareBundleTemplate {
+        bill_ids_csv,
+        bills,
+        default_title,
+        default_expires_at: (Utc::now() + Duration::days(7))
+            .format(TIME_FMT)
+            .to_string(),
+        created_path,
+    }
+    .render()
+    .map_err(err500)?;
+    Ok(Html(html))
+}
+
+pub async fn create_bundle(
+    State(state): State<AppState>,
+    Extension(SessionDek(dek)): Extension<SessionDek>,
+    Form(form): Form<CreateBundleShareForm>,
+) -> HandlerResult<Redirect> {
+    let _balance_guard = state.balance_writes.lock().await;
+    let ids = parse_bill_ids(&form.bill_ids)?;
+    let expires_at = NaiveDateTime::parse_from_str(form.expires_at.trim(), TIME_FMT)
+        .map_err(|_| bad_request("有效期结束时间格式不正确"))?;
+    if expires_at <= Utc::now().naive_utc() {
+        return Err(bad_request("有效期结束时间必须晚于现在"));
+    }
+    let password = Zeroizing::new(form.password);
+    let confirm = Zeroizing::new(form.confirm);
+    if password.as_str() != confirm.as_str() {
+        return Err(bad_request("两次输入的分享密码不一致"));
+    }
+    if password.len() > 256 {
+        return Err(bad_request("分享密码不能超过 256 个字符"));
+    }
+    let mut items = Vec::with_capacity(ids.len());
+    for bill_id in &ids {
+        let (view, _) = bill_summary(&state, &dek, *bill_id).await?;
+        items.push(SharedBillItem {
+            kind: view.kind,
+            amount: view.amount,
+            account: view.account,
+            category: view.category,
+            note: view.note,
+            happened_at: view.happened_at,
+        });
+    }
+    let title = if form.title.trim().is_empty() {
+        format!("打包分享（{} 笔账单）", items.len())
+    } else {
+        form.title.trim().chars().take(80).collect()
+    };
+    let snapshot_obj = SharedBillSnapshot {
+        version: 1,
+        kind: "多笔账单".into(),
+        amount: format!("共 {} 笔", items.len()),
+        account: String::new(),
+        category: String::new(),
+        note: String::new(),
+        happened_at: Utc::now().format(TIME_FMT).to_string(),
+        title: title.clone(),
+        items,
+    };
+    let snapshot = serde_json::to_vec(&snapshot_obj).map_err(err500)?;
+    let token_bytes = Zeroizing::new(crypto::random_bytes::<32>());
+    let token = URL_SAFE_NO_PAD.encode(token_bytes.as_slice());
+    let salt = crypto::random_bytes::<{ crypto::SALT_LEN }>();
+    let key = share_key(token_bytes.as_slice(), password.as_str(), &salt);
+    let source_bill_ids = format!(
+        ",{},",
+        ids.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let created = bill_share::ActiveModel {
+        source_bill_id: Set(0),
+        source_bill_ids: Set(source_bill_ids),
+        token_hash: Set(token_hash(token_bytes.as_slice())),
+        token: Set(crypto::encrypt(&dek, token.as_bytes())),
+        label: Set(crypto::encrypt(&dek, title.as_bytes())),
+        salt: Set(salt.to_vec()),
+        snapshot: Set(crypto::encrypt(&key, &snapshot)),
+        has_password: Set(!password.is_empty()),
+        expires_at: Set(expires_at),
+        created_at: Set(Utc::now()),
+        ..Default::default()
+    }
+    .insert(&state.db)
+    .await
+    .map_err(err500)?;
+    let bill_ids_csv = ids
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    Ok(Redirect::to(&format!(
+        "/bills/share-bundle?bill_ids={bill_ids_csv}&created={}",
+        created.id
+    )))
 }
 
 async fn share_views(state: &AppState, dek: &crypto::Dek) -> HandlerResult<Vec<ShareView>> {
@@ -384,6 +584,7 @@ pub async fn create(
     let key = share_key(token_bytes.as_slice(), password.as_str(), &salt);
     let created = bill_share::ActiveModel {
         source_bill_id: Set(bill_id),
+        source_bill_ids: Set(format!(",{bill_id},")),
         token_hash: Set(token_hash(token_bytes.as_slice())),
         token: Set(crypto::encrypt(&dek, token.as_bytes())),
         label: Set(crypto::encrypt(&dek, label.as_bytes())),

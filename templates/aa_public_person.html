@@ -1,0 +1,106 @@
+{% extends "public_share_base.html" %}
+{% block title %}{{ slice.title }} - {{ slice.participant_name }}应付 - Haruka{% endblock %}
+{% block content %}
+<article class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+  <header class="px-5 py-4 border-b border-gray-100">
+    <p class="text-xs text-gray-500">AA 结算收款单 · 仅展示 {{ slice.participant_name }} 的应付</p>
+    <h1 class="text-lg font-bold mt-0.5">{{ slice.title }}</h1>
+    {% if !slice.note.is_empty() %}<p class="text-xs text-gray-600 mt-1.5">{{ slice.note }}</p>{% endif %}
+  </header>
+
+  {% if claimed_just_now %}
+  <div class="mx-5 mt-4 rounded-lg border border-green-200 bg-green-50 px-3.5 py-2.5 text-xs text-green-700">
+    已通知账主你已完成付款，请等待核实入账。
+  </div>
+  {% endif %}
+
+  <section class="px-5 py-4 border-b border-gray-100 space-y-3">
+    <div class="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 flex items-center justify-between gap-3">
+      <div>
+        <div class="text-xs text-blue-700">{{ slice.participant_name }} 应付金额</div>
+        <div class="text-[11px] text-gray-500 mt-0.5">
+          {% if status == "confirmed" %}账主已确认收到款项
+          {% else if status == "claimed" %}已标记付款，等待账主核实
+          {% else %}共参与 {{ slice.items.len() }} 笔消费{% endif %}
+        </div>
+      </div>
+      <div class="font-mono text-2xl font-bold text-blue-700">{{ slice.amount_due }}</div>
+    </div>
+
+    {% if !slice.items.is_empty() %}
+    <div class="space-y-1.5">
+      <div class="text-xs font-medium text-gray-500">应付明细</div>
+      <ul class="divide-y divide-gray-100 rounded-lg border border-gray-200 px-3 text-sm">
+        {% for item in slice.items %}
+        <li class="py-2 flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <div class="font-medium">{{ item.title }}</div>
+            <div class="text-xs text-gray-500 mt-0.5">
+              总额 {{ item.settled_amount }}（{{ item.split_desc }}）
+              {% if item.original_amount != item.settled_amount %} · 原价 {{ item.original_amount }}{% endif %}
+              {% if !item.fx_note.is_empty() %} · {{ item.fx_note }}{% endif %}
+              {% if !item.adjustment_text.is_empty() %} · {{ item.adjustment_text }}{% endif %}
+            </div>
+          </div>
+          <div class="font-mono font-semibold whitespace-nowrap">{{ item.share_amount }}</div>
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    {% if status == "unpaid" %}
+    <form method="post" action="/aa/s/{{ token }}/claim" class="rounded-lg border border-gray-200 bg-gray-50 p-3 space-y-2.5">
+      <input type="hidden" name="participant_key" value="{{ slice.participant_key }}">
+      <input type="hidden" name="password" value="{{ password }}">
+      <div class="text-xs font-medium text-gray-700">转账完成后点下方按钮通知账主核实：</div>
+      <input name="claim_note" type="text" maxlength="200" placeholder="可选：备注支付方式或尾号，如「微信已转」" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm bg-white">
+      <button type="submit" class="w-full bg-blue-600 text-white text-sm font-medium py-2 rounded hover:bg-blue-700">我已付款（{{ slice.amount_due }}）</button>
+    </form>
+    {% endif %}
+  </section>
+
+  {% if !slice.payment_methods.is_empty() %}
+  <section class="px-5 py-4 space-y-3">
+    <div class="text-xs font-medium text-gray-500">收款方式（扫码或复制以下信息付款）</div>
+    <div class="space-y-3">
+      {% for pm in slice.payment_methods %}
+      <div class="rounded-lg border border-gray-200 p-3.5 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-semibold text-sm">{{ pm.name }}</span>
+          {% if !pm.detail_text.is_empty() %}
+          <button type="button" data-copy-pm="{{ pm.detail_text }}" class="text-xs text-blue-600 hover:underline">复制文本</button>
+          {% endif %}
+        </div>
+        {% if !pm.qr_data_url.is_empty() %}
+        <div class="flex justify-center pt-1">
+          <img src="{{ pm.qr_data_url }}" alt="{{ pm.name }}收款码" class="max-h-64 rounded-lg border border-gray-200 bg-white">
+        </div>
+        {% endif %}
+        {% if !pm.detail_text.is_empty() %}
+        <pre class="whitespace-pre-wrap break-all rounded bg-gray-50 border border-gray-100 p-2.5 text-xs text-gray-700 font-mono">{{ pm.detail_text }}</pre>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+</article>
+
+<script>
+(() => {
+  document.querySelectorAll('[data-copy-pm]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const prev = btn.textContent;
+      try {
+        await navigator.clipboard.writeText(btn.dataset.copyPm);
+        btn.textContent = '已复制';
+      } catch {
+        btn.textContent = '复制失败';
+      }
+      setTimeout(() => { btn.textContent = prev; }, 1500);
+    });
+  });
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,170 @@
+{% extends "public_share_base.html" %}
+{% block title %}{{ title }} - AA 收款 - Haruka{% endblock %}
+{% block content %}
+<article class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+  <header class="px-5 py-4 border-b border-gray-100">
+    <div class="flex items-start justify-between gap-3">
+      <div>
+        <p class="text-xs text-gray-500">AA 结算收款单</p>
+        <h1 class="text-lg font-bold mt-0.5">{{ title }}</h1>
+      </div>
+      <div class="text-right">
+        <div class="text-[11px] text-gray-500">总消费</div>
+        <div class="font-mono text-base font-semibold">{{ total_amount }}</div>
+      </div>
+    </div>
+    {% if !note.is_empty() %}
+    <p class="text-xs text-gray-600 mt-2">{{ note }}</p>
+    {% endif %}
+  </header>
+
+  {% if claimed_just_now %}
+  <div class="mx-5 mt-4 rounded-lg border border-green-200 bg-green-50 px-3.5 py-2.5 text-xs text-green-700">
+    已收到你的付款标记，请等待账主核实到账后确认入账。
+  </div>
+  {% endif %}
+
+  <!-- 点选「我是谁」 -->
+  <section class="px-5 py-4 border-b border-gray-100 space-y-2.5">
+    <div class="text-xs font-medium text-gray-500">请选择你是谁，查看应付金额与收款方式：</div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      {% for p in participants %}
+      {% if !p.is_self %}
+      <button type="button" data-pick-person="{{ p.key }}" class="text-left rounded-lg border px-3.5 py-2.5 transition-colors {% if p.key == selected_key %}border-blue-500 bg-blue-50{% else %}border-gray-200 hover:bg-gray-50{% endif %}">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-semibold text-sm">{{ p.name }}</span>
+          <span class="font-mono text-sm font-semibold text-blue-700">{{ p.amount_due }}</span>
+        </div>
+        <div class="mt-1 text-[11px]">
+          {% if p.status == "confirmed" %}
+          <span class="text-green-700">已确认收款</span>
+          {% else if p.status == "claimed" %}
+          <span class="text-amber-700">已标记付款 · 待核实</span>
+          {% else %}
+          <span class="text-gray-500">应付 {{ p.amount_due }} · 点击查看</span>
+          {% endif %}
+        </div>
+      </button>
+      {% endif %}
+      {% endfor %}
+    </div>
+    {% for p in participants %}
+    {% if p.is_self %}
+    <p class="text-xs text-gray-400">本人垫付承担（{{ p.name }}）：<span class="font-mono">{{ p.amount_due }}</span></p>
+    {% endif %}
+    {% endfor %}
+  </section>
+
+  <!-- 选中参与人的应付明细 -->
+  {% for p in participants %}
+  {% if !p.is_self %}
+  <section data-person-panel="{{ p.key }}" class="px-5 py-4 border-b border-gray-100 space-y-3" {% if p.key != selected_key %}hidden{% endif %}>
+    <div class="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 flex items-center justify-between gap-3">
+      <div>
+        <div class="text-xs text-blue-700">{{ p.name }} 应付金额</div>
+        <div class="text-[11px] text-gray-500 mt-0.5">
+          {% if p.status == "confirmed" %}账主已确认收到款项
+          {% else if p.status == "claimed" %}你已标记付款，等待账主核实
+          {% else %}共参与 {{ p.items.len() }} 笔消费{% endif %}
+        </div>
+      </div>
+      <div class="font-mono text-2xl font-bold text-blue-700">{{ p.amount_due }}</div>
+    </div>
+
+    {% if !p.items.is_empty() %}
+    <div class="space-y-1.5">
+      <div class="text-xs font-medium text-gray-500">应付明细</div>
+      <ul class="divide-y divide-gray-100 rounded-lg border border-gray-200 px-3 text-sm">
+        {% for item in p.items %}
+        <li class="py-2 flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <div class="font-medium">{{ item.title }}</div>
+            <div class="text-xs text-gray-500 mt-0.5">
+              总额 {{ item.settled_amount }}（{{ item.split_desc }}）
+              {% if item.original_amount != item.settled_amount %} · 原价 {{ item.original_amount }}{% endif %}
+              {% if !item.fx_note.is_empty() %} · {{ item.fx_note }}{% endif %}
+              {% if !item.adjustment_text.is_empty() %} · {{ item.adjustment_text }}{% endif %}
+            </div>
+          </div>
+          <div class="font-mono font-semibold whitespace-nowrap">{{ item.share_amount }}</div>
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    {% if p.status == "unpaid" %}
+    <form method="post" action="/aa/s/{{ token }}/claim" class="rounded-lg border border-gray-200 bg-gray-50 p-3 space-y-2.5">
+      <input type="hidden" name="participant_key" value="{{ p.key }}">
+      <div class="text-xs font-medium text-gray-700">转账完成后点下方按钮通知账主核实：</div>
+      <input name="claim_note" type="text" maxlength="200" placeholder="可选：备注支付方式或尾号，如「微信已转」" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm bg-white">
+      <button type="submit" class="w-full bg-blue-600 text-white text-sm font-medium py-2 rounded hover:bg-blue-700">我已付款（{{ p.amount_due }}）</button>
+    </form>
+    {% endif %}
+  </section>
+  {% endif %}
+  {% endfor %}
+
+  <!-- 收款方式（选中人后展示） -->
+  {% if !payment_methods.is_empty() %}
+  <section id="aa-public-payments" class="px-5 py-4 space-y-3" {% if selected_key.is_empty() %}hidden{% endif %}>
+    <div class="text-xs font-medium text-gray-500">收款方式（扫码或复制以下信息付款）</div>
+    <div class="space-y-3">
+      {% for pm in payment_methods %}
+      <div class="rounded-lg border border-gray-200 p-3.5 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-semibold text-sm">{{ pm.name }}</span>
+          {% if !pm.detail_text.is_empty() %}
+          <button type="button" data-copy-pm="{{ pm.detail_text }}" class="text-xs text-blue-600 hover:underline">复制文本</button>
+          {% endif %}
+        </div>
+        {% if !pm.qr_data_url.is_empty() %}
+        <div class="flex justify-center pt-1">
+          <img src="{{ pm.qr_data_url }}" alt="{{ pm.name }}收款码" class="max-h-64 rounded-lg border border-gray-200 bg-white">
+        </div>
+        {% endif %}
+        {% if !pm.detail_text.is_empty() %}
+        <pre class="whitespace-pre-wrap break-all rounded bg-gray-50 border border-gray-100 p-2.5 text-xs text-gray-700 font-mono">{{ pm.detail_text }}</pre>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+</article>
+
+<script>
+(() => {
+  const buttons = document.querySelectorAll('[data-pick-person]');
+  const panels = document.querySelectorAll('[data-person-panel]');
+  const payments = document.getElementById('aa-public-payments');
+  const selectPerson = (key) => {
+    buttons.forEach(btn => {
+      const active = btn.dataset.pickPerson === key;
+      btn.classList.toggle('border-blue-500', active);
+      btn.classList.toggle('bg-blue-50', active);
+      btn.classList.toggle('border-gray-200', !active);
+    });
+    panels.forEach(panel => {
+      panel.hidden = panel.dataset.personPanel !== key;
+    });
+    if (payments) payments.hidden = !key;
+  };
+  buttons.forEach(btn => {
+    btn.addEventListener('click', () => selectPerson(btn.dataset.pickPerson));
+  });
+  document.querySelectorAll('[data-copy-pm]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const prev = btn.textContent;
+      try {
+        await navigator.clipboard.writeText(btn.dataset.copyPm);
+        btn.textContent = '已复制';
+      } catch {
+        btn.textContent = '复制失败';
+      }
+      setTimeout(() => { btn.textContent = prev; }, 1500);
+    });
+  });
+})();
+</script>
+{% endblock %}

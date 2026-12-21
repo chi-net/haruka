@@ -7,6 +7,8 @@ pub struct Model {
     pub id: i64,
     /// 仅用于管理来源；源账单删除后分享快照仍保留。
     pub source_bill_id: i64,
+    /// 多笔打包分享时的源账单 ID 列表（",1,2," 格式），用于隐私切换时撤销。
+    pub source_bill_ids: String,
     #[sea_orm(unique)]
     pub token_hash: Vec<u8>,
     /// URL 令牌使用 DEK 加密，供已解锁用户重新复制链接。

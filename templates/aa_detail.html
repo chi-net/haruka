@@ -1,0 +1,261 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} - AA 结算 - Haruka{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-start justify-between gap-3 mb-4">
+  <div>
+    <div class="flex flex-wrap items-center gap-2">
+      <h1 class="text-xl font-bold">{{ title }}</h1>
+      {% if status == "settled" %}
+      <span class="rounded bg-green-50 border border-green-200 px-2 py-0.5 text-xs text-green-700">已全部入账</span>
+      {% else %}
+      <span class="rounded bg-blue-50 border border-blue-200 px-2 py-0.5 text-xs text-blue-700">进行中</span>
+      {% endif %}
+    </div>
+    <p class="text-xs text-gray-500 mt-1">
+      总计 <span class="font-mono font-medium text-gray-700">{{ total_amount }}</span> · 创建于 <time data-utc-time="{{ created_at }}">{{ created_at }}</time>
+      {% if !payment_method_names.is_empty() %} · 收款方式：{% for pm in payment_method_names %}{% if !loop.first %}、{% endif %}{{ pm }}{% endfor %}{% endif %}
+    </p>
+    {% if !note.is_empty() %}<p class="text-xs text-gray-600 mt-1">{{ note }}</p>{% endif %}
+  </div>
+  <div class="flex flex-wrap items-center gap-2 text-sm">
+    <button type="button" data-copy-text="{{ copy_all_text }}" class="border border-gray-300 text-gray-700 px-3 py-1.5 rounded hover:bg-gray-50">复制文字明细</button>
+    <a href="/aa/{{ id }}/edit" class="border border-gray-300 text-gray-700 px-3 py-1.5 rounded hover:bg-gray-50">编辑单据</a>
+    <a href="/aa" class="text-blue-600 hover:underline px-1">返回列表</a>
+  </div>
+</div>
+
+<!-- 公开收款链接区 -->
+<section class="bg-white rounded-lg border border-gray-200 p-4 mb-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="space-y-1 min-w-0">
+      <div class="text-sm font-semibold">
+        公开收款链接
+        {% if share_enabled %}
+          <span class="ml-1.5 text-xs font-normal text-gray-500">{% if require_password %}按人密码查看（互相不可见）{% else %}免密点选模式（直接选你是谁）{% endif %}</span>
+        {% endif %}
+      </div>
+      {% if share_enabled && !share_path.is_empty() %}
+      <div class="flex flex-wrap items-center gap-2">
+        <code id="aa-share-url" data-share-path="{{ share_path }}" class="rounded bg-gray-50 border border-gray-200 px-2 py-1 text-xs font-mono break-all">{{ share_path }}</code>
+        <button type="button" id="aa-copy-share-url" class="text-xs text-blue-600 hover:underline">复制链接</button>
+        <a href="{{ share_path }}" target="_blank" rel="noopener" hx-boost="false" class="text-xs text-gray-600 hover:underline">预览</a>
+      </div>
+      <p class="text-xs text-gray-500">
+        {% if share_expired %}<span class="text-red-600">链接已过期，可在编辑页延长有效期。</span>
+        {% else if !expires_at.is_empty() %}有效期至 <time data-utc-time="{{ expires_at }}">{{ expires_at }}</time>
+        {% else %}长期有效（可随时撤销）{% endif %}
+      </p>
+      {% else %}
+      <p class="text-xs text-gray-500">未开启公开链接。可在「编辑单据」中勾选开启。</p>
+      {% endif %}
+    </div>
+    {% if share_enabled %}
+    <form method="post" action="/aa/{{ id }}/revoke-share" hx-confirm="确认撤销该 AA 结算单的公开收款链接？撤销后原链接将立即失效。">
+      <button type="submit" class="border border-red-300 text-red-600 text-xs px-3 py-1.5 rounded hover:bg-gray-50">撤销链接</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+
+<!-- 参与人与确认入账 -->
+<section class="space-y-3 mb-5">
+  <h2 class="text-sm font-semibold">参与人应付 & 确认入账</h2>
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+    {% for p in participants %}
+    <div class="bg-white rounded-lg border {% if p.status == "claimed" %}border-amber-300{% else if p.status == "confirmed" %}border-green-200{% else %}border-gray-200{% endif %} p-4 space-y-3">
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-semibold text-sm">{{ p.name }}</span>
+            {% if p.is_self %}
+            <span class="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600">本人垫付</span>
+            {% else if p.status == "confirmed" %}
+            <span class="rounded bg-green-50 border border-green-200 px-1.5 py-0.5 text-[11px] text-green-700">已入账</span>
+            {% else if p.status == "claimed" %}
+            <span class="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[11px] text-amber-700">对方已标记付款 · 待核实</span>
+            {% else %}
+            <span class="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600">待付款</span>
+            {% endif %}
+          </div>
+          {% if !p.is_self && require_password && !p.password.is_empty() %}
+          <p class="text-xs text-gray-500 mt-1">查看密码：<code class="font-mono text-gray-700 bg-gray-50 px-1.5 py-0.5 rounded border border-gray-200">{{ p.password }}</code></p>
+          {% endif %}
+          {% if p.status == "claimed" %}
+          <p class="text-xs text-amber-700 mt-1">
+            标记时间：<time data-utc-time="{{ p.claimed_at }}">{{ p.claimed_at }}</time>
+            {% if !p.claim_note.is_empty() %} · 备注：{{ p.claim_note }}{% endif %}
+          </p>
+          {% endif %}
+          {% if p.status == "confirmed" %}
+          <p class="text-xs text-green-700 mt-1">
+            已于 <time data-utc-time="{{ p.confirmed_at }}">{{ p.confirmed_at }}</time> 确认实收 <span class="font-mono">{{ p.confirmed_amount }}</span>
+            {% if !p.confirmed_bill_ids.is_empty() %}（生成/关联 {{ p.confirmed_bill_ids.len() }} 笔收入账单）{% endif %}
+          </p>
+          {% endif %}
+        </div>
+        <div class="text-right">
+          <div class="font-mono text-base font-semibold">{{ p.amount_due }}</div>
+          {% if !p.is_self %}
+          <button type="button" data-copy-person="{{ p.copy_text }}" class="text-xs text-blue-600 hover:underline mt-0.5">复制收款提醒</button>
+          {% endif %}
+        </div>
+      </div>
+
+      {% if !p.breakdown.is_empty() %}
+      <ul class="divide-y divide-gray-100 text-xs border-t border-gray-100 pt-2">
+        {% for line in p.breakdown %}
+        <li class="py-1 flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <span class="text-gray-700">{{ line.title }}</span>
+            <span class="text-gray-400 ml-1">({{ line.split_desc }})</span>
+          </div>
+          <span class="font-mono text-gray-700 whitespace-nowrap">{{ line.share_amount }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+
+      {% if !p.is_self && p.status != "confirmed" %}
+      <div class="pt-2 border-t border-gray-100 space-y-2">
+        <details {% if p.status == "claimed" %}open{% endif %}>
+          <summary class="cursor-pointer text-xs font-medium text-blue-600 hover:underline select-none">确认收到并入账</summary>
+          <form method="post" action="/aa/{{ id }}/confirm" class="mt-2.5 space-y-2.5 rounded border border-gray-200 bg-gray-50 p-3">
+            <input type="hidden" name="participant_key" value="{{ p.key }}">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label class="block text-[11px] text-gray-500 mb-0.5">实际到账金额（{{ settle_currency }}）</label>
+                <input name="actual_amount" type="number" step="0.01" min="0.01" required value="{{ p.amount_input }}" class="w-full border border-gray-300 rounded px-2 py-1 text-sm font-mono bg-white">
+              </div>
+              <div>
+                <label class="block text-[11px] text-gray-500 mb-0.5">入账账户</label>
+                <select name="account_id" required class="w-full border border-gray-300 rounded px-2 py-1 text-sm bg-white">
+                  {% for acc in accounts %}
+                  <option value="{{ acc.id }}" {% if acc.id == default_account_id %}selected{% endif %}>{{ acc.name }}（{{ acc.currency }}）</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div>
+                <label class="block text-[11px] text-gray-500 mb-0.5">收入分类</label>
+                <select name="category_id" required class="w-full border border-gray-300 rounded px-2 py-1 text-sm bg-white">
+                  {% for cat in income_categories %}
+                  <option value="{{ cat.id }}" {% if cat.id == default_category_id %}selected{% endif %}>{{ cat.name }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div data-utc-field>
+                <label class="block text-[11px] text-gray-500 mb-0.5">到账时间</label>
+                <input type="datetime-local" required data-utc-picker data-utc-value="{{ default_happened_at }}" class="w-full border border-gray-300 rounded px-2 py-1 text-xs bg-white">
+                <input type="hidden" data-utc-target name="happened_at" value="{{ default_happened_at }}">
+              </div>
+            </div>
+            <div>
+              <label class="block text-[11px] text-gray-500 mb-0.5">备注</label>
+              <input name="note" type="text" value="AA收款 · {{ p.name }}（{{ title }}）" class="w-full border border-gray-300 rounded px-2 py-1 text-xs bg-white">
+            </div>
+            {% if p.linked_bill_count > 1 %}
+            <div class="text-xs text-gray-600 space-y-1">
+              <label class="inline-flex items-center gap-1.5 mr-3 cursor-pointer">
+                <input type="radio" name="allocation_mode" value="split" checked> 按各笔分摊比例拆分挂钩（推荐，每笔统计精准抵消）
+              </label>
+              <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                <input type="radio" name="allocation_mode" value="single"> 合并记为 1 笔收入
+              </label>
+            </div>
+            {% else %}
+            <input type="hidden" name="allocation_mode" value="split">
+            {% endif %}
+            <div class="flex items-center justify-end">
+              <button type="submit" class="bg-blue-600 text-white text-xs px-3.5 py-1.5 rounded hover:bg-blue-700">确认入账</button>
+            </div>
+          </form>
+        </details>
+
+        {% if !unlinked_incomes.is_empty() %}
+        <details>
+          <summary class="cursor-pointer text-xs text-gray-500 hover:underline select-none">已手动记过账？直接关联已有收入</summary>
+          <form method="post" action="/aa/{{ id }}/link-existing" class="mt-2 flex flex-wrap items-center gap-2">
+            <input type="hidden" name="participant_key" value="{{ p.key }}">
+            <select name="income_bill_id" required class="flex-1 min-w-48 border border-gray-300 rounded px-2 py-1 text-xs bg-white">
+              {% for inc in unlinked_incomes %}
+              <option value="{{ inc.id }}">{{ inc.label }}</option>
+              {% endfor %}
+            </select>
+            <button type="submit" class="border border-gray-300 text-gray-700 text-xs px-2.5 py-1 rounded hover:bg-gray-50">关联并标记已入账</button>
+          </form>
+        </details>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<!-- 消费明细总览 -->
+<section class="bg-white rounded-lg border border-gray-200 overflow-x-auto">
+  <div class="px-4 py-3 border-b border-gray-100 text-sm font-semibold">消费明细（{{ items.len() }} 笔）</div>
+  <table class="w-full text-sm">
+    <thead class="bg-gray-50 text-gray-500">
+      <tr>
+        <th class="text-left px-3 py-2 font-medium">项目</th>
+        <th class="text-left px-3 py-2 font-medium">折算与分摊</th>
+        <th class="text-right px-3 py-2 font-medium">原金额</th>
+        <th class="text-right px-3 py-2 font-medium">结算金额</th>
+      </tr>
+    </thead>
+    <tbody class="divide-y divide-gray-100">
+      {% for item in items %}
+      <tr>
+        <td class="px-3 py-2">
+          <span>{{ item.title }}</span>
+          {% if item.bill_id > 0 %}<a href="/bills?aa_group={{ item.bill_id }}" class="ml-1.5 text-xs text-blue-600 hover:underline">原账单</a>{% endif %}
+        </td>
+        <td class="px-3 py-2 text-xs text-gray-500">
+          {{ item.split_desc }}
+          {% if !item.fx_note.is_empty() %} · {{ item.fx_note }}{% endif %}
+          {% if !item.adjustment_text.is_empty() %} · {{ item.adjustment_text }}{% endif %}
+        </td>
+        <td class="px-3 py-2 text-right font-mono text-gray-500 whitespace-nowrap">{{ item.original_amount }}</td>
+        <td class="px-3 py-2 text-right font-mono whitespace-nowrap">{{ item.settled_amount }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<script>
+(() => {
+  const shareEl = document.getElementById('aa-share-url');
+  const fullUrl = shareEl ? `${window.location.origin}${shareEl.dataset.sharePath}` : '';
+  if (shareEl && fullUrl) shareEl.textContent = fullUrl;
+
+  const copyText = async (text, btn) => {
+    const prev = btn.textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      btn.textContent = '已复制';
+      setTimeout(() => { btn.textContent = prev; }, 1500);
+    } catch {
+      btn.textContent = '复制失败';
+      setTimeout(() => { btn.textContent = prev; }, 1500);
+    }
+  };
+
+  document.getElementById('aa-copy-share-url')?.addEventListener('click', (e) => {
+    if (fullUrl) copyText(fullUrl, e.currentTarget);
+  });
+  document.querySelectorAll('[data-copy-text]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const text = fullUrl ? `${btn.dataset.copyText}\n收款页：${fullUrl}` : btn.dataset.copyText;
+      copyText(text, btn);
+    });
+  });
+  document.querySelectorAll('[data-copy-person]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const text = fullUrl ? `${btn.dataset.copyPerson}\n收款页：${fullUrl}` : btn.dataset.copyPerson;
+      copyText(text, btn);
+    });
+  });
+})();
+</script>
+{% endblock %}

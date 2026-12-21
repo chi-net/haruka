@@ -501,9 +501,48 @@ async fn main() {
         )
         .route("/bills/new", get(handlers::bills::new_form))
         .route(
+            "/bills/share-bundle",
+            get(handlers::shares::bundle_share_form).post(handlers::shares::create_bundle),
+        )
+        .route(
             "/bills/{id}/share",
             get(handlers::shares::bill_share_form).post(handlers::shares::create),
         )
+        .route("/aa", get(handlers::aa::list).post(handlers::aa::create))
+        .route("/aa/new", get(handlers::aa::new_form))
+        .route("/aa/fx-quote", get(handlers::aa::fx_quote))
+        .route(
+            "/aa/payment-methods",
+            get(handlers::aa::payment_methods::list)
+                .post(handlers::aa::payment_methods::create)
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
+        .route(
+            "/aa/payment-methods/{id}/edit",
+            get(handlers::aa::payment_methods::edit_form)
+                .post(handlers::aa::payment_methods::update)
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
+        .route(
+            "/aa/payment-methods/{id}/delete",
+            post(handlers::aa::payment_methods::delete),
+        )
+        .route(
+            "/aa/payment-methods/{id}/qr",
+            get(handlers::aa::payment_methods::qr_image),
+        )
+        .route("/aa/{id}", get(handlers::aa::detail))
+        .route(
+            "/aa/{id}/edit",
+            get(handlers::aa::edit_form).post(handlers::aa::update),
+        )
+        .route("/aa/{id}/confirm", post(handlers::aa::confirm_participant))
+        .route(
+            "/aa/{id}/link-existing",
+            post(handlers::aa::link_existing_income),
+        )
+        .route("/aa/{id}/revoke-share", post(handlers::aa::revoke_share))
+        .route("/aa/{id}/delete", post(handlers::aa::delete_split))
         .route(
             "/bills/{id}/refund",
             get(handlers::refunds::new_form).post(handlers::refunds::create),
@@ -859,6 +898,11 @@ async fn main() {
             "/s/{token}",
             get(handlers::shares::open).post(handlers::shares::unlock),
         )
+        .route(
+            "/aa/s/{token}",
+            get(handlers::aa::public::open).post(handlers::aa::public::unlock),
+        )
+        .route("/aa/s/{token}/claim", post(handlers::aa::public::claim))
         .route(
             "/r/{token}",
             get(handlers::debt_requests::open).post(handlers::debt_requests::submit),

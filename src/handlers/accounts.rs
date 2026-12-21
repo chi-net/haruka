@@ -973,15 +973,73 @@ pub async fn detail(
         None
     };
     drop(balance_guard);
+    let all_accounts = account::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(err500)?;
+    let account_currencies: HashMap<i64, String> = all_accounts
+        .iter()
+        .map(|item| (item.id, item.currency.clone()))
+        .collect();
+    let aa_expense_ids: Vec<i64> = account_bills
+        .iter()
+        .filter(|item| item.kind == "expense" && item.is_aa)
+        .map(|item| item.id)
+        .collect();
+    let cross_account_aa_incomes = if aa_expense_ids.is_empty() {
+        Vec::new()
+    } else {
+        bill::Entity::find()
+            .filter(bill::Column::Kind.eq("income"))
+            .filter(bill::Column::AaOfBillId.is_in(aa_expense_ids))
+            .filter(bill::Column::AccountId.ne(id))
+            .all(&state.db)
+            .await
+            .map_err(err500)?
+    };
+    let mut cross_currencies = HashSet::new();
+    for inc in &cross_account_aa_incomes {
+        if let Some(curr) = account_currencies.get(&inc.account_id) {
+            if curr != &account.currency {
+                cross_currencies.insert(curr.clone());
+            }
+        }
+    }
+    let aa_rates = if cross_currencies.is_empty() {
+        None
+    } else {
+        Some(
+            currency::RateTable::load(&state, cross_currencies, &account.currency, today)
+                .await
+                .map_err(err500)?,
+        )
+    };
     let month_start = chrono::NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
         .ok_or_else(|| err500("无法计算本月开始日期"))?;
     let mut month_income = 0i64;
     let mut month_expense = 0i64;
     let mut total_income = 0i64;
     let mut total_expense = 0i64;
-    let refunds = super::refunds::RefundTotals::new(&dek, &account_bills);
+    let refunds = super::refunds::RefundTotals::new(
+        &dek,
+        account_bills.iter().chain(cross_account_aa_incomes.iter()),
+    );
     for item in &account_bills {
-        let amount = refunds.amount(&dek, item);
+        let amount = if item.kind == "expense" && refunds.has_aa_incomes(item.id) {
+            if let Some(same_net) =
+                refunds.aa_same_currency_net(&dek, item, &account_currencies, &account.currency)
+            {
+                same_net
+            } else if let Some(ref rates) = aa_rates {
+                refunds
+                    .converted_amount(&dek, item, &account_currencies, &account.currency, rates)
+                    .map_err(err500)?
+            } else {
+                refunds.amount(&dek, item)
+            }
+        } else {
+            refunds.amount(&dek, item)
+        };
         let total = if item.kind == "income" {
             &mut total_income
         } else {
@@ -1006,10 +1064,6 @@ pub async fn detail(
         .checked_sub(month_expense)
         .ok_or_else(|| err500("账户月结余超出范围"))?;
 
-    let all_accounts = account::Entity::find()
-        .all(&state.db)
-        .await
-        .map_err(err500)?;
     let all_details = account_detail::Entity::find()
         .all(&state.db)
         .await
@@ -2030,5 +2084,6 @@ pub async fn delete(
         .await
         .map_err(err500)?;
     transaction.commit().await.map_err(err500)?;
+    let _ = super::aa::payment_methods::clear_deleted_account_defaults(&state, id).await;
     Ok(Redirect::to("/accounts"))
 }

@@ -3,11 +3,11 @@ use sea_orm::{
 };
 
 use crate::entity::{
-    account, account_detail, balance_adjustment, bill, bill_share, budget, category, debt_person,
-    debt_record, debt_request, exchange_rate, financial_plan, installment_item, installment_plan,
-    investment_execution, investment_sms_event, market_closed_day, market_index_quote, meta,
-    passkey, preference, privacy_credential, recovery, recurring_investment, savings_project,
-    sms_template, subscription, transfer,
+    aa_payment_method, aa_split, aa_split_participant, account, account_detail, balance_adjustment,
+    bill, bill_share, budget, category, debt_person, debt_record, debt_request, exchange_rate,
+    financial_plan, installment_item, installment_plan, investment_execution, investment_sms_event,
+    market_closed_day, market_index_quote, meta, passkey, preference, privacy_credential, recovery,
+    recurring_investment, savings_project, sms_template, subscription, transfer,
 };
 
 pub async fn init() -> DatabaseConnection {
@@ -614,6 +614,46 @@ pub async fn init() -> DatabaseConnection {
     )
     .await;
     ensure_column(&db, "subscriptions", "paused", "BOOLEAN NOT NULL DEFAULT 0").await;
+    ensure_column(
+        &db,
+        "bill_shares",
+        "source_bill_ids",
+        "TEXT NOT NULL DEFAULT ''",
+    )
+    .await;
+
+    let mut create_aa_payment_methods = schema.create_table_from_entity(aa_payment_method::Entity);
+    db.execute(builder.build(create_aa_payment_methods.if_not_exists()))
+        .await
+        .expect("创建 AA 收款方式表失败");
+    let mut create_aa_splits = schema.create_table_from_entity(aa_split::Entity);
+    db.execute(builder.build(create_aa_splits.if_not_exists()))
+        .await
+        .expect("创建 AA 结算单表失败");
+    ensure_column(
+        &db,
+        "aa_splits",
+        "source_bill_ids",
+        "TEXT NOT NULL DEFAULT ''",
+    )
+    .await;
+    db.execute(Statement::from_string(
+        DbBackend::Sqlite,
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_aa_splits_token_hash ON aa_splits (token_hash) WHERE token_hash IS NOT NULL".to_string(),
+    ))
+    .await
+    .expect("创建 AA 公开令牌索引失败");
+    let mut create_aa_split_participants =
+        schema.create_table_from_entity(aa_split_participant::Entity);
+    db.execute(builder.build(create_aa_split_participants.if_not_exists()))
+        .await
+        .expect("创建 AA 参与人表失败");
+    db.execute(Statement::from_string(
+        DbBackend::Sqlite,
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_aa_split_participants_key ON aa_split_participants (split_id, participant_key)".to_string(),
+    ))
+    .await
+    .expect("创建 AA 参与人唯一索引失败");
 
     db
 }
