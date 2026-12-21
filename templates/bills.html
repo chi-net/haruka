@@ -110,7 +110,7 @@
       <th class="text-left px-3 py-2 font-medium whitespace-nowrap">分类 / 对象</th>
       <th class="text-left px-3 py-2 font-medium whitespace-nowrap">备注</th>
       <th class="text-right px-3 py-2 font-medium whitespace-nowrap">金额</th>
-      <th class="px-3 py-2"></th>
+      <th class="w-10 px-2 py-2"><span class="sr-only">操作</span></th>
     </tr>
   </thead>
   <tbody class="divide-y divide-gray-100">
@@ -149,17 +149,40 @@
         <span class="{{ record.money_class }}">{{ record.amount }}</span>
         {% endif %}
       </td>
-      <td class="px-3 py-2 text-right whitespace-nowrap">
-        {% match record.aa_parent %}
-        {% when Some with (parent) %}<a href="{{ parent.url }}" {% if parent.is_hash %}hx-boost="false"{% endif %} title="{{ parent.label }}" class="text-blue-600 hover:underline mr-2.5">母账单</a>{% when None %}{% if record.is_aa && !record.aa_children.is_empty() %}<a href="{{ record.aa_group_url }}" title="{{ record.aa_children_summary }}" class="text-blue-600 hover:underline mr-2.5">子账单({{ record.aa_children.len() }})</a>{% endif %}{% endmatch %}
-        {% if !record.detail_url.is_empty() %}<a href="{{ record.detail_url }}" class="text-blue-600 hover:underline mr-2.5">{% if record.detail_url.starts_with("/debt-requests") %}借还请求与证明{% else %}查看分期{% endif %}</a>{% endif %}
-        {% if !record.share_url.is_empty() %}<a href="{{ record.share_url }}" class="text-blue-600 hover:underline mr-2.5">分享</a>{% endif %}
-        {% if !record.refund_url.is_empty() %}<a href="{{ record.refund_url }}" class="text-blue-600 hover:underline mr-2.5">退款</a>{% endif %}
-        {% if !record.edit_url.is_empty() %}<a href="{{ record.edit_url }}" class="text-blue-600 hover:underline mr-2.5">编辑</a>{% endif %}
-        {% if !record.delete_action.is_empty() %}<form method="post" action="{{ record.delete_action }}" class="inline" hx-confirm="{{ record.delete_confirm }}">
-          <input type="hidden" name="redirect_to" value="{{ search_action }}">
-          <button type="submit" class="text-red-600 hover:underline">删除</button>
-        </form>{% endif %}
+      <td class="w-10 px-2 py-2 text-right whitespace-nowrap">
+        {% if record.has_actions() %}
+        <details class="relative inline-block text-left" data-row-actions>
+          <summary class="inline-flex h-7 w-7 cursor-pointer list-none items-center justify-center rounded-md text-gray-400 hover:bg-gray-100 hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 [&::-webkit-details-marker]:hidden" aria-label="更多操作" title="操作">⋯</summary>
+          <div data-row-actions-menu class="fixed z-50 min-w-28 rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
+            {% match record.aa_parent %}
+            {% when Some with (parent) %}
+            <a href="{{ parent.url }}" {% if parent.is_hash %}hx-boost="false"{% endif %} title="{{ parent.label }}" class="block px-3 py-1.5 text-left text-sm text-blue-600 hover:bg-gray-100">母账单</a>
+            {% when None %}
+            {% if record.is_aa && !record.aa_children.is_empty() %}
+            <a href="{{ record.aa_group_url }}" title="{{ record.aa_children_summary }}" class="block px-3 py-1.5 text-left text-sm text-blue-600 hover:bg-gray-100">子账单({{ record.aa_children.len() }})</a>
+            {% endif %}
+            {% endmatch %}
+            {% if !record.detail_url.is_empty() %}
+            <a href="{{ record.detail_url }}" class="block px-3 py-1.5 text-left text-sm text-blue-600 hover:bg-gray-100">{% if record.detail_url.starts_with("/debt-requests") %}借还请求与证明{% else %}查看分期{% endif %}</a>
+            {% endif %}
+            {% if !record.share_url.is_empty() %}
+            <a href="{{ record.share_url }}" class="block px-3 py-1.5 text-left text-sm text-gray-700 hover:bg-gray-100">分享</a>
+            {% endif %}
+            {% if !record.refund_url.is_empty() %}
+            <a href="{{ record.refund_url }}" class="block px-3 py-1.5 text-left text-sm text-gray-700 hover:bg-gray-100">退款</a>
+            {% endif %}
+            {% if !record.edit_url.is_empty() %}
+            <a href="{{ record.edit_url }}" class="block px-3 py-1.5 text-left text-sm text-gray-700 hover:bg-gray-100">编辑</a>
+            {% endif %}
+            {% if !record.delete_action.is_empty() %}
+            <form method="post" action="{{ record.delete_action }}" hx-confirm="{{ record.delete_confirm }}">
+              <input type="hidden" name="redirect_to" value="{{ search_action }}">
+              <button type="submit" class="block w-full px-3 py-1.5 text-left text-sm text-red-600 hover:bg-gray-100">删除</button>
+            </form>
+            {% endif %}
+          </div>
+        </details>
+        {% endif %}
       </td>
     </tr>
     {% endfor %}
@@ -184,6 +207,55 @@
   };
   highlightTarget();
   window.addEventListener('hashchange', highlightTarget);
+  if (!window.harukaRowActionsBound) {
+    window.harukaRowActionsBound = true;
+    const closeRowActions = (except) => {
+      document.querySelectorAll('details[data-row-actions][open]').forEach((el) => {
+        if (el !== except) el.open = false;
+      });
+    };
+    const positionRowMenu = (details) => {
+      const summary = details.querySelector('summary');
+      const menu = details.querySelector('[data-row-actions-menu]');
+      if (!summary || !menu) return;
+      const rect = summary.getBoundingClientRect();
+      const menuRect = menu.getBoundingClientRect();
+      const left = Math.max(8, Math.min(window.innerWidth - menuRect.width - 8, rect.right - menuRect.width));
+      const top = rect.bottom + 4 + menuRect.height <= window.innerHeight - 8
+        ? rect.bottom + 4
+        : Math.max(8, rect.top - menuRect.height - 4);
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+    };
+    document.addEventListener('toggle', (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLDetailsElement) || !target.matches('[data-row-actions]')) return;
+      if (target.open) {
+        closeRowActions(target);
+        positionRowMenu(target);
+      }
+    }, true);
+    document.addEventListener('click', (event) => {
+      const inside = event.target instanceof Element ? event.target.closest('details[data-row-actions]') : null;
+      if (!inside) {
+        closeRowActions(null);
+        return;
+      }
+      if (event.target instanceof Element && event.target.closest('[data-row-actions-menu] a')) {
+        inside.open = false;
+      }
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      const open = document.querySelector('details[data-row-actions][open]');
+      if (open) {
+        open.open = false;
+        open.querySelector('summary')?.focus();
+      }
+    });
+    window.addEventListener('scroll', () => closeRowActions(null), true);
+    window.addEventListener('resize', () => closeRowActions(null));
+  }
 })();
 </script>
 {% endblock %}

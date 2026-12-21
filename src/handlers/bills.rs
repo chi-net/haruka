@@ -76,6 +76,18 @@ pub(crate) struct LedgerRow {
     pub(crate) aa_group_url: String,
 }
 
+impl LedgerRow {
+    pub(crate) fn has_actions(&self) -> bool {
+        self.aa_parent.is_some()
+            || (self.is_aa && !self.aa_children.is_empty())
+            || !self.detail_url.is_empty()
+            || !self.share_url.is_empty()
+            || !self.refund_url.is_empty()
+            || !self.edit_url.is_empty()
+            || !self.delete_action.is_empty()
+    }
+}
+
 pub(crate) fn expense_record_type(
     is_installment: bool,
     is_aa: bool,
