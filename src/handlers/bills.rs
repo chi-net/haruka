@@ -37,7 +37,15 @@ fn bad_request(msg: &str) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, msg.to_string())
 }
 
+pub(crate) struct AaLinkView {
+    pub(crate) bill_id: i64,
+    pub(crate) label: String,
+    pub(crate) url: String,
+    pub(crate) is_hash: bool,
+}
+
 pub(crate) struct LedgerRow {
+    pub(crate) bill_id: i64,
     pub(crate) happened_at: String,
     pub(crate) record_type: String,
     pub(crate) account_name: String,
@@ -55,6 +63,11 @@ pub(crate) struct LedgerRow {
     pub(crate) bill_kind: String,
     pub(crate) amount_cents: i64,
     pub(crate) is_expense: bool,
+    pub(crate) is_aa: bool,
+    pub(crate) aa_of_bill_id: Option<i64>,
+    pub(crate) aa_parent: Option<AaLinkView>,
+    pub(crate) aa_children: Vec<AaLinkView>,
+    pub(crate) aa_group_url: String,
 }
 
 #[derive(Default)]
@@ -110,6 +123,8 @@ struct BillsTemplate {
     min_expense: String,
     max_expense: String,
     keyword: String,
+    aa_only: bool,
+    aa_group: i64,
     has_filters: bool,
     search_categories: Vec<CategoryOption>,
     per_page: usize,
@@ -291,6 +306,10 @@ pub struct BillsQuery {
     #[serde(default)]
     keyword: String,
     #[serde(default)]
+    aa_only: String,
+    #[serde(default)]
+    aa_group: i64,
+    #[serde(default)]
     time_zone: String,
 }
 
@@ -306,6 +325,8 @@ struct LedgerFilter {
     min_expense: Option<i64>,
     max_expense: Option<i64>,
     keyword: String,
+    aa_only: bool,
+    aa_group: i64,
 }
 
 fn ledger_redirect(redirect_to: Option<&str>) -> &'static str {
@@ -369,6 +390,8 @@ impl LedgerFilter {
         {
             return Err(bad_request("最低支出不能大于最高支出"));
         }
+        let aa_only = matches!(query.aa_only.trim(), "true" | "1" | "on");
+        let aa_group = query.aa_group.max(0);
         Ok(Self {
             mode_or: query.mode == "or",
             time_zone,
@@ -381,6 +404,8 @@ impl LedgerFilter {
             min_expense,
             max_expense,
             keyword: query.keyword.trim().to_lowercase(),
+            aa_only,
+            aa_group,
         })
     }
 
@@ -394,10 +419,18 @@ impl LedgerFilter {
             || self.min_expense.is_some()
             || self.max_expense.is_some()
             || !self.keyword.is_empty()
+            || self.aa_only
+            || self.aa_group > 0
     }
 
     fn matches(&self, row: &LedgerRow) -> bool {
-        let mut conditions = Vec::with_capacity(3);
+        if self.aa_group > 0 {
+            return row.bill_id == self.aa_group || row.aa_of_bill_id == Some(self.aa_group);
+        }
+        let mut conditions = Vec::with_capacity(4);
+        if self.aa_only {
+            conditions.push(row.is_aa || row.aa_of_bill_id.is_some());
+        }
         if self.start_date.is_some() || self.end_date.is_some() {
             let date = self.time_zone.date(row.sort_key);
             conditions.push(
@@ -924,6 +957,7 @@ async fn ledger_rows(
             String::new()
         };
         rows.push(LedgerRow {
+            bill_id: bill.id,
             happened_at: bill.happened_at.format(TIME_FMT).to_string(),
             record_type: if bill.refund_of_bill_id.is_some() {
                 "退款".into()
@@ -1014,7 +1048,63 @@ async fn ledger_rows(
             bill_kind: bill.kind,
             amount_cents: converted,
             is_expense: !incoming,
+            is_aa: bill.is_aa,
+            aa_of_bill_id: bill.aa_of_bill_id,
+            aa_parent: None,
+            aa_children: Vec::new(),
+            aa_group_url: String::new(),
         });
+    }
+    let mut aa_parent_labels: HashMap<i64, String> = HashMap::new();
+    let mut aa_children_map: HashMap<i64, Vec<(NaiveDateTime, i64, String)>> = HashMap::new();
+    for row in &rows {
+        if row.is_aa && row.bill_id > 0 {
+            let short = if row.note.is_empty() {
+                row.subject.as_str()
+            } else {
+                row.note.as_str()
+            };
+            aa_parent_labels.insert(row.bill_id, format!("{short} {}", row.amount));
+        } else if let Some(parent_id) = row.aa_of_bill_id {
+            let short = if row.note.is_empty() {
+                row.account_name.as_str()
+            } else {
+                row.note.as_str()
+            };
+            aa_children_map.entry(parent_id).or_default().push((
+                row.sort_key,
+                row.bill_id,
+                format!("{short} {}", row.amount),
+            ));
+        }
+    }
+    for children in aa_children_map.values_mut() {
+        children.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
+    }
+    for row in &mut rows {
+        if let Some(parent_id) = row.aa_of_bill_id {
+            if let Some(label) = aa_parent_labels.get(&parent_id) {
+                row.aa_parent = Some(AaLinkView {
+                    bill_id: parent_id,
+                    label: label.clone(),
+                    url: String::new(),
+                    is_hash: false,
+                });
+            }
+        }
+        if row.is_aa {
+            if let Some(children) = aa_children_map.get(&row.bill_id) {
+                row.aa_children = children
+                    .iter()
+                    .map(|(_, child_id, label)| AaLinkView {
+                        bill_id: *child_id,
+                        label: label.clone(),
+                        url: String::new(),
+                        is_hash: false,
+                    })
+                    .collect();
+            }
+        }
     }
     if private_mode {
         rows.sort_by(|left, right| right.sort_key.cmp(&left.sort_key));
@@ -1035,6 +1125,7 @@ async fn ledger_rows(
         let fee_amount = crypto::decrypt_cents(dek, &transfer.fee_amount);
         let fee_rate = crypto::decrypt_cents(dek, &transfer.fee_rate_bps);
         rows.push(LedgerRow {
+            bill_id: 0,
             happened_at: transfer.happened_at.format(TIME_FMT).to_string(),
             record_type: "转账".into(),
             account_name: format!(
@@ -1084,6 +1175,11 @@ async fn ledger_rows(
             bill_kind: String::new(),
             amount_cents: rates.convert(amount, from_currency).map_err(err500)?,
             is_expense: false,
+            is_aa: false,
+            aa_of_bill_id: None,
+            aa_parent: None,
+            aa_children: Vec::new(),
+            aa_group_url: String::new(),
         });
     }
 
@@ -1102,6 +1198,7 @@ async fn ledger_rows(
         let converted = rates.convert(amount, record_currency).map_err(err500)?;
         let request_id = debt_request_ids.get(&record.id).copied().flatten();
         rows.push(LedgerRow {
+            bill_id: 0,
             happened_at: record.happened_at.format(TIME_FMT).to_string(),
             record_type: debt_kind_label(&record.kind).into(),
             account_name: account_names
@@ -1140,6 +1237,11 @@ async fn ledger_rows(
             bill_kind: String::new(),
             amount_cents: converted,
             is_expense: false,
+            is_aa: false,
+            aa_of_bill_id: None,
+            aa_parent: None,
+            aa_children: Vec::new(),
+            aa_group_url: String::new(),
         });
     }
 
@@ -1155,6 +1257,7 @@ async fn ledger_rows(
         let from_balance = crypto::decrypt_cents(dek, &adjustment.from_balance);
         let to_balance = crypto::decrypt_cents(dek, &adjustment.to_balance);
         rows.push(LedgerRow {
+            bill_id: 0,
             happened_at: adjustment.happened_at.format(TIME_FMT).to_string(),
             record_type: "余额调整".into(),
             account_name: account_names
@@ -1179,6 +1282,11 @@ async fn ledger_rows(
             bill_kind: String::new(),
             amount_cents: 0,
             is_expense: false,
+            is_aa: false,
+            aa_of_bill_id: None,
+            aa_parent: None,
+            aa_children: Vec::new(),
+            aa_group_url: String::new(),
         });
     }
 
@@ -1449,11 +1557,120 @@ async fn render_list(
     all_records.retain(|row| filter.matches(row));
     let total_records = all_records.len();
     let pagination = super::pagination(total_records, query.page, query.per_page);
-    let records = all_records
+    let page_by_bill_id: HashMap<i64, usize> = all_records
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.bill_id > 0)
+        .map(|(index, row)| (row.bill_id, index / pagination.per_page + 1))
+        .collect();
+    let base_action = if private_mode {
+        "/privacy/bills"
+    } else if advanced_search {
+        "/bills/search"
+    } else {
+        "/bills"
+    };
+    let encode_param = |value: &str| {
+        let mut out = String::with_capacity(value.len());
+        for byte in value.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                out.push(byte as char);
+            } else {
+                use std::fmt::Write;
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+        out
+    };
+    let build_query_url = |params: &[(&str, &str)], hash_id: Option<i64>| {
+        let mut url = base_action.to_string();
+        let mut first = true;
+        for (key, value) in params {
+            if value.is_empty() {
+                continue;
+            }
+            url.push(if first { '?' } else { '&' });
+            first = false;
+            url.push_str(key);
+            url.push('=');
+            url.push_str(&encode_param(value));
+        }
+        if let Some(id) = hash_id {
+            url.push_str(&format!("#bill-{id}"));
+        }
+        url
+    };
+    let aa_only_param = if filter.aa_only { "true" } else { "" };
+    let aa_group_param = if filter.aa_group > 0 {
+        filter.aa_group.to_string()
+    } else {
+        String::new()
+    };
+    let per_page_str = pagination.per_page.to_string();
+    let resolve_link = |link: &mut AaLinkView, group_id: i64| {
+        let target_id = link.bill_id;
+        if page_by_bill_id.get(&target_id) == Some(&pagination.page) {
+            link.url = format!("#bill-{target_id}");
+            link.is_hash = true;
+        } else if let Some(&target_page) = page_by_bill_id.get(&target_id) {
+            let page_str = target_page.to_string();
+            link.url = build_query_url(
+                &[
+                    ("page", &page_str),
+                    ("per_page", &per_page_str),
+                    ("mode", &query.mode),
+                    ("start_date", &query.start_date),
+                    ("end_date", &query.end_date),
+                    ("flow_kind", &query.flow_kind),
+                    ("category", &query.category),
+                    ("min_income", &query.min_income),
+                    ("max_income", &query.max_income),
+                    ("min_expense", &query.min_expense),
+                    ("max_expense", &query.max_expense),
+                    ("keyword", &query.keyword),
+                    ("aa_only", aa_only_param),
+                    ("aa_group", &aa_group_param),
+                    ("time_zone", &query.time_zone),
+                ],
+                Some(target_id),
+            );
+            link.is_hash = false;
+        } else {
+            let group_str = group_id.to_string();
+            link.url = build_query_url(
+                &[("aa_group", &group_str), ("time_zone", &query.time_zone)],
+                Some(target_id),
+            );
+            link.is_hash = false;
+        }
+    };
+    let mut records = all_records
         .into_iter()
         .skip(pagination.start)
         .take(pagination.per_page)
         .collect::<Vec<_>>();
+    for row in &mut records {
+        if let Some(parent) = row.aa_parent.as_mut() {
+            let group_id = parent.bill_id;
+            resolve_link(parent, group_id);
+            let group_str = group_id.to_string();
+            row.aa_group_url = build_query_url(
+                &[("aa_group", &group_str), ("time_zone", &query.time_zone)],
+                None,
+            );
+        }
+        if !row.aa_children.is_empty() {
+            let group_id = row.bill_id;
+            for child in &mut row.aa_children {
+                resolve_link(child, group_id);
+            }
+            let group_str = group_id.to_string();
+            row.aa_group_url = build_query_url(
+                &[("aa_group", &group_str), ("time_zone", &query.time_zone)],
+                None,
+            );
+        }
+    }
     let search_categories = if advanced_search {
         category_options(state, dek).await?
     } else {
@@ -1500,6 +1717,8 @@ async fn render_list(
         min_expense: query.min_expense.clone(),
         max_expense: query.max_expense.clone(),
         keyword: query.keyword.clone(),
+        aa_only: filter.aa_only,
+        aa_group: filter.aa_group,
         has_filters,
         search_categories,
         per_page: pagination.per_page,
@@ -1507,13 +1726,7 @@ async fn render_list(
         pagination: super::pagination_view(
             &pagination,
             total_records,
-            if private_mode {
-                "/privacy/bills"
-            } else if advanced_search {
-                "/bills/search"
-            } else {
-                "/bills"
-            },
+            base_action,
             "条流水",
             [
                 ("mode", query.mode.clone()),
@@ -1526,6 +1739,8 @@ async fn render_list(
                 ("min_expense", query.min_expense.clone()),
                 ("max_expense", query.max_expense.clone()),
                 ("keyword", query.keyword.clone()),
+                ("aa_only", aa_only_param.into()),
+                ("aa_group", aa_group_param),
                 ("time_zone", query.time_zone.clone()),
             ],
         ),

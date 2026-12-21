@@ -2752,7 +2752,7 @@ async fn aa_expense_offsets_multiple_linked_incomes_across_stats_and_preserves_b
     assert!(dashboard.contains("CNY 100.00"), "{dashboard}");
     assert!(dashboard.contains("剩余 CNY 50.00"), "{dashboard}");
 
-    // 账单页：本月支出 100，本月收入 50，明细正确标注 AA 自付和 AA 抵消。
+    // 账单页：本月支出 100，本月收入 50，明细正确标注 AA 自付和 AA 抵消，并支持母账单 ↔ 子账单跳转与同组/仅看 AA 筛选。
     let bills_page = app.get("/bills").await.text().await.unwrap();
     assert!(
         bills_page.contains("支出 · AA · 自付 CNY 100.00"),
@@ -2761,6 +2761,48 @@ async fn aa_expense_offsets_multiple_linked_incomes_across_stats_and_preserves_b
     assert!(bills_page.contains("收入 · AA抵消"), "{bills_page}");
     assert!(bills_page.contains("-CNY 100.00"), "{bills_page}");
     assert!(bills_page.contains("+CNY 50.00"), "{bills_page}");
+    assert!(
+        bills_page.contains(&format!("id=\"bill-{dinner_id}\"")),
+        "{bills_page}"
+    );
+    assert!(
+        bills_page.contains(&format!("id=\"bill-{inc1}\"")),
+        "{bills_page}"
+    );
+    assert!(bills_page.contains("挂钩母账单："), "{bills_page}");
+    assert!(bills_page.contains("子账单："), "{bills_page}");
+    assert!(
+        bills_page.contains(&format!("href=\"#bill-{dinner_id}\"")),
+        "{bills_page}"
+    );
+    assert!(
+        bills_page.contains(&format!("href=\"#bill-{inc1}\"")),
+        "{bills_page}"
+    );
+    assert!(
+        bills_page.contains(&format!("aa_group={dinner_id}")),
+        "{bills_page}"
+    );
+
+    let aa_only_page = app.get("/bills?aa_only=true").await.text().await.unwrap();
+    assert!(aa_only_page.contains("团队聚餐"), "{aa_only_page}");
+    assert!(aa_only_page.contains("张三AA"), "{aa_only_page}");
+    assert!(!aa_only_page.contains("强制设置余额"), "{aa_only_page}");
+
+    let aa_group_page = app
+        .get(&format!("/bills?aa_group={dinner_id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        aa_group_page.contains("正在查看 AA 账单组"),
+        "{aa_group_page}"
+    );
+    assert!(aa_group_page.contains("团队聚餐"), "{aa_group_page}");
+    assert!(aa_group_page.contains("张三AA"), "{aa_group_page}");
+    assert!(aa_group_page.contains("李四AA"), "{aa_group_page}");
+    assert!(aa_group_page.contains("王五AA"), "{aa_group_page}");
 
     // 统计页：同样只计自付支出 100 与净收入 50。
     let stats_page = app.get("/statistics").await.text().await.unwrap();

@@ -23,6 +23,8 @@
       <input type="hidden" name="min_expense" value="{{ min_expense }}">
       <input type="hidden" name="max_expense" value="{{ max_expense }}">
       <input type="hidden" name="keyword" value="{{ keyword }}">
+      {% if aa_only %}<input type="hidden" name="aa_only" value="true">{% endif %}
+      {% if aa_group > 0 %}<input type="hidden" name="aa_group" value="{{ aa_group }}">{% endif %}
       <input type="hidden" name="time_zone" value="{{ time_zone }}">
       <button type="submit" class="border border-gray-300 text-gray-700 text-sm px-3 py-1.5 rounded hover:bg-gray-50">导出 CSV</button>
     </form>
@@ -55,12 +57,13 @@
 <form method="get" action="{{ search_action }}" class="bg-white rounded-lg border border-gray-200 p-4 mb-4">
   <input type="hidden" name="time_zone" value="{{ time_zone }}">
   <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
-    <div class="flex items-center gap-2">
+    <div class="flex flex-wrap items-center gap-3">
     <select name="per_page" aria-label="每页条数" onchange="this.form.requestSubmit()" class="border border-gray-300 rounded px-2 py-1.5 text-sm bg-white">
       <option value="50" {% if per_page == 50 %}selected{% endif %}>50 条/页</option>
       <option value="100" {% if per_page == 100 %}selected{% endif %}>100 条/页</option>
       <option value="200" {% if per_page == 200 %}selected{% endif %}>200 条/页</option>
     </select>
+    <label class="inline-flex cursor-pointer items-center gap-1.5 text-sm text-gray-600"><input type="checkbox" name="aa_only" value="true" onchange="this.form.requestSubmit()" {% if aa_only %}checked{% endif %}> 仅看 AA</label>
     {% if advanced_search %}
     <select name="mode" class="border border-gray-300 rounded px-2 py-1.5 text-sm bg-white">
       <option value="and" {% if search_mode == "and" %}selected{% endif %}>全部条件都满足</option>
@@ -88,6 +91,12 @@
   {% endif %}
   <div class="flex items-center gap-3 mt-3"><button class="bg-blue-600 text-white text-sm px-4 py-1.5 rounded hover:bg-blue-700">搜索</button><a href="{{ search_action }}?time_zone={{ time_zone|urlencode }}" class="text-sm text-gray-600 hover:underline">清除条件</a>{% if has_filters %}<span class="text-xs text-gray-500">找到 {{ total_records }} 条流水</span>{% endif %}</div>
 </form>
+{% if aa_group > 0 %}
+<div class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-sm text-blue-800">
+  <span>正在查看 AA 账单组（母账单及关联子账单）</span>
+  <a href="{{ search_action }}?time_zone={{ time_zone|urlencode }}" class="text-blue-700 font-medium hover:underline">返回全部账单</a>
+</div>
+{% endif %}
 {% if records.is_empty() %}
 <p class="text-gray-500 text-sm">{% if has_filters %}没有符合搜索条件的账单或资金流水。{% else %}还没有账单或资金流水。{% endif %}</p>
 {% else %}
@@ -106,9 +115,33 @@
   </thead>
   <tbody class="divide-y divide-gray-100">
     {% for record in records %}
-    <tr>
+    <tr {% if record.bill_id > 0 %}id="bill-{{ record.bill_id }}"{% endif %} class="transition-colors">
       <td class="px-4 py-2 text-gray-500 whitespace-nowrap"><time data-utc-time="{{ record.happened_at }}">{{ record.happened_at }}</time></td>
-      <td class="px-4 py-2 whitespace-nowrap">{{ record.record_type }}{% if record.record_type == "支出 · 转账手续费（自动）" %}<p class="text-xs text-gray-500 mt-1">随对应转账一并撤销</p>{% endif %}</td>
+      <td class="px-4 py-2">
+        <div class="whitespace-nowrap">{{ record.record_type }}</div>
+        {% if record.record_type == "支出 · 转账手续费（自动）" %}<p class="text-xs text-gray-500 mt-1">随对应转账一并撤销</p>{% endif %}
+        {% match record.aa_parent %}
+        {% when Some with (parent) %}
+        <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-500">
+          <span>挂钩母账单：<a href="{{ parent.url }}" {% if parent.is_hash %}hx-boost="false"{% endif %} class="text-blue-600 hover:underline">{{ parent.label }}</a></span>
+          {% if !record.aa_group_url.is_empty() && aa_group == 0 %}<a href="{{ record.aa_group_url }}" class="text-gray-400 hover:text-blue-600 hover:underline">同组</a>{% endif %}
+        </div>
+        {% when None %}
+        {% if record.is_aa %}
+        <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-500">
+          {% if record.aa_children.is_empty() %}
+          <span class="text-gray-400">暂未挂钩子账单</span>
+          {% else %}
+          <span>子账单：</span>
+          {% for child in record.aa_children %}
+          <a href="{{ child.url }}" {% if child.is_hash %}hx-boost="false"{% endif %} class="text-blue-600 hover:underline">{{ child.label }}</a>
+          {% endfor %}
+          {% if !record.aa_group_url.is_empty() && aa_group == 0 %}<a href="{{ record.aa_group_url }}" class="text-gray-400 hover:text-blue-600 hover:underline">同组</a>{% endif %}
+          {% endif %}
+        </div>
+        {% endif %}
+        {% endmatch %}
+      </td>
       <td class="px-4 py-2">{{ record.account_name }}</td>
       <td class="px-4 py-2">{{ record.subject }}</td>
       <td class="px-4 py-2 text-gray-500">{{ record.note }}</td>
@@ -133,4 +166,19 @@
 {% endif %}
 {% endif %}
 </div>
+<script>
+(() => {
+  const highlightTarget = () => {
+    const hash = window.location.hash;
+    if (!hash || !/^#bill-\d+$/.test(hash)) return;
+    const row = document.getElementById(hash.slice(1));
+    if (!row) return;
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    row.classList.add('bg-blue-50');
+    setTimeout(() => row.classList.remove('bg-blue-50'), 2200);
+  };
+  highlightTarget();
+  window.addEventListener('hashchange', highlightTarget);
+})();
+</script>
 {% endblock %}
