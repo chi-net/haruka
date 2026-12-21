@@ -52,6 +52,8 @@ pub(crate) struct LedgerRow {
     pub(crate) account_group: String,
     pub(crate) account_leaf: String,
     pub(crate) subject: String,
+    pub(crate) subject_group: String,
+    pub(crate) subject_leaf: String,
     pub(crate) note: String,
     pub(crate) amount: String,
     pub(crate) aa_net_amount: String,
@@ -343,7 +345,7 @@ pub struct BillsQuery {
     #[serde(default)]
     aa_only: String,
     #[serde(default)]
-    aa_group: i64,
+    aa_group: String,
     #[serde(default)]
     time_zone: String,
 }
@@ -426,7 +428,13 @@ impl LedgerFilter {
             return Err(bad_request("最低支出不能大于最高支出"));
         }
         let aa_only = matches!(query.aa_only.trim(), "true" | "1" | "on");
-        let aa_group = query.aa_group.max(0);
+        let aa_group = match query.aa_group.trim() {
+            "" => 0,
+            raw => raw
+                .parse::<i64>()
+                .map_err(|_| bad_request("AA 账单组参数无效"))?
+                .max(0),
+        };
         Ok(Self {
             mode_or: query.mode == "or",
             time_zone,
@@ -1020,6 +1028,8 @@ async fn ledger_rows(
             account_group,
             account_leaf,
             subject: crypto::decrypt_string(dek, &bill.category),
+            subject_group: String::new(),
+            subject_leaf: String::new(),
             note: crypto::decrypt_string(dek, &bill.note),
             amount: format!(
                 "{}{}",
@@ -1157,35 +1167,38 @@ async fn ledger_rows(
             .unwrap_or(&default_currency);
         let fee_amount = crypto::decrypt_cents(dek, &transfer.fee_amount);
         let fee_rate = crypto::decrypt_cents(dek, &transfer.fee_rate_bps);
-        let account_name = format!(
-            "{} → {}",
-            account_names
-                .get(&transfer.from_account_id)
-                .cloned()
-                .unwrap_or_else(|| "已删除账户".into()),
-            account_names
-                .get(&transfer.to_account_id)
-                .cloned()
-                .unwrap_or_else(|| "已删除账户".into())
-        );
-        let (account_group, account_leaf) = split_account_display(&account_name);
+        let from_name = account_names
+            .get(&transfer.from_account_id)
+            .cloned()
+            .unwrap_or_else(|| "已删除账户".into());
+        let to_name = account_names
+            .get(&transfer.to_account_id)
+            .cloned()
+            .unwrap_or_else(|| "已删除账户".into());
+        let (account_group, account_leaf) = split_account_display(&from_name);
+        let (subject_group, subject_leaf) = split_account_display(&to_name);
+        let mut note = crypto::decrypt_string(dek, &transfer.note);
+        if fee_amount > 0 || fee_rate > 0 {
+            if !note.is_empty() {
+                note.push_str(" · ");
+            }
+            note.push_str(&format!(
+                "手续费 {}（费率 {}%）",
+                currency::format(fee_amount, from_currency),
+                super::fees::format_rate(fee_rate)
+            ));
+        }
         rows.push(LedgerRow {
             bill_id: 0,
             happened_at: transfer.happened_at.format(TIME_FMT).to_string(),
             record_type: "转账".into(),
-            account_name,
+            account_name: from_name,
             account_group,
             account_leaf,
-            subject: if fee_amount > 0 || fee_rate > 0 {
-                format!(
-                    "账户间 · 手续费 {}（费率 {}%）",
-                    currency::format(fee_amount, from_currency),
-                    super::fees::format_rate(fee_rate)
-                )
-            } else {
-                "账户间".into()
-            },
-            note: crypto::decrypt_string(dek, &transfer.note),
+            subject: to_name,
+            subject_group,
+            subject_leaf,
+            note,
             amount: if from_currency == to_currency {
                 currency::format(amount, from_currency)
             } else {
@@ -1252,6 +1265,8 @@ async fn ledger_rows(
                 .get(&record.person_id)
                 .cloned()
                 .unwrap_or_else(|| "已删除对象".into()),
+            subject_group: String::new(),
+            subject_leaf: String::new(),
             note: crypto::decrypt_string(dek, &record.note),
             amount: format!(
                 "{}{}",
@@ -1314,6 +1329,8 @@ async fn ledger_rows(
             account_group,
             account_leaf,
             subject: "强制设置余额".into(),
+            subject_group: String::new(),
+            subject_leaf: String::new(),
             note: format!(
                 "{} → {}",
                 currency::format(from_balance, adjustment_currency),
@@ -1793,7 +1810,9 @@ async fn render_list(
                 ("aa_only", aa_only_param.into()),
                 ("aa_group", aa_group_param),
                 ("time_zone", query.time_zone.clone()),
-            ],
+            ]
+            .into_iter()
+            .filter(|(_, value)| !value.is_empty()),
         ),
     }
     .render()

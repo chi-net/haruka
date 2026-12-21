@@ -2805,6 +2805,11 @@ async fn aa_expense_offsets_multiple_linked_incomes_across_stats_and_preserves_b
     assert!(aa_group_page.contains("张三AA"), "{aa_group_page}");
     assert!(aa_group_page.contains("李四AA"), "{aa_group_page}");
     assert!(aa_group_page.contains("王五AA"), "{aa_group_page}");
+    let paged_res = app
+        .get("/bills?page=2&per_page=50&aa_only=&aa_group=")
+        .await;
+    assert_eq!(paged_res.status(), StatusCode::OK);
+    assert!(!bills_page.contains("name=\"aa_group\" value=\"\""));
 
     // 统计页：同样只计自付支出 100 与净收入 50。
     let stats_page = app.get("/statistics").await.text().await.unwrap();
