@@ -203,8 +203,39 @@
           <label for="quick-note" class="mb-1 block text-xs font-medium text-gray-500">备注（可选）</label>
           <input id="quick-note" name="note" type="text" placeholder="输入备注" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
         </div>
-        <fieldset data-quick-fields="bill" class="min-w-0">
-          <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-gray-600" title="开启后，详情只在隐私模式解锁时显示"><input id="quick-is-private" type="checkbox" name="is_private" value="true"> 隐私账单</label>
+        <fieldset data-quick-fields="bill" class="min-w-0 space-y-2.5">
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <label id="quick-aa-toggle-wrap" class="inline-flex cursor-pointer items-center gap-2 text-xs text-gray-600" title="标注为 AA 支出后，可勾选关联对方转回的收入在统计中抵消"><input id="quick-is-aa" type="checkbox" name="is_aa" value="true"> AA 支出</label>
+            <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-gray-600" title="开启后，详情只在隐私模式解锁时显示"><input id="quick-is-private" type="checkbox" name="is_private" value="true"> 隐私账单</label>
+          </div>
+          <div id="quick-aa-income-panel" class="hidden rounded-lg border border-gray-200 bg-gray-50 p-3 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-medium text-gray-700">勾选关联的 AA 收入（可选）<span id="quick-aa-selected-count" class="ml-1 text-gray-500"></span></span>
+              <input id="quick-aa-income-search" type="search" placeholder="筛选账户 / 分类 / 备注 / 金额" class="w-full sm:w-56 rounded border border-gray-300 bg-white px-2.5 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500">
+            </div>
+            <div id="quick-aa-income-list" class="max-h-44 overflow-y-auto divide-y divide-gray-100 rounded border border-gray-200 bg-white{% if aa_income_options.is_empty() %} hidden{% endif %}">
+              {% for item in aa_income_options %}
+              <label data-aa-income-row data-aa-income-id="{{ item.id }}" data-search="{{ item.account_name }} {{ item.category }} {{ item.note }} {{ item.amount }}" class="flex cursor-pointer items-center justify-between gap-2 px-2.5 py-2 text-xs hover:bg-gray-50">
+                <span class="flex min-w-0 items-center gap-2">
+                  <input type="checkbox" name="aa_income_ids" value="{{ item.id }}" class="shrink-0">
+                  <span class="min-w-0 truncate text-gray-700"><time data-utc-time="{{ item.happened_at }}" class="text-gray-400">{{ item.happened_at }}</time> · {{ item.account_name }} · {{ item.category }}{% if !item.note.is_empty() %} · <span class="text-gray-500">{{ item.note }}</span>{% endif %}</span>
+                </span>
+                <span class="shrink-0 font-mono text-green-600">{{ item.amount }}</span>
+              </label>
+              {% endfor %}
+            </div>
+            <p id="quick-aa-income-empty" class="text-xs text-gray-500{% if !aa_income_options.is_empty() %} hidden{% endif %}">暂无可关联的未挂钩收入；可直接保存为 AA 支出，之后记入或编辑收入时再挂钩。</p>
+            <p id="quick-aa-private-hint" class="hidden text-xs text-amber-700">隐私账单不会在这里关联普通收入；保存后可在隐私模式编辑页关联隐私收入。</p>
+          </div>
+          <div id="quick-aa-expense-wrap" class="hidden space-y-1">
+            <label for="quick-aa-expense" class="block text-xs font-medium text-gray-500">关联到 AA 支出（可选）</label>
+            <select id="quick-aa-expense" name="aa_of_bill_id" class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs">
+              <option value="">不关联（作为普通收入）</option>
+              {% for exp in aa_expense_options %}
+              <option value="{{ exp.id }}">{{ exp.label }}</option>
+              {% endfor %}
+            </select>
+          </div>
         </fieldset>
       </div>
       <div class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 pt-3.5">
@@ -450,6 +481,121 @@
   };
   kind.addEventListener('change', update);
   update();
+})();
+(() => {
+  const root = document.getElementById('quick-entry');
+  const form = document.getElementById('quick-form');
+  const kind = document.getElementById('quick-bill-kind');
+  const isPrivate = document.getElementById('quick-is-private');
+  const aaToggleWrap = document.getElementById('quick-aa-toggle-wrap');
+  const aaToggle = document.getElementById('quick-is-aa');
+  const aaIncomePanel = document.getElementById('quick-aa-income-panel');
+  const aaIncomeList = document.getElementById('quick-aa-income-list');
+  const aaIncomeEmpty = document.getElementById('quick-aa-income-empty');
+  const aaPrivateHint = document.getElementById('quick-aa-private-hint');
+  const aaSearch = document.getElementById('quick-aa-income-search');
+  const aaCount = document.getElementById('quick-aa-selected-count');
+  const aaExpenseWrap = document.getElementById('quick-aa-expense-wrap');
+  const aaExpenseSelect = document.getElementById('quick-aa-expense');
+  if (!root || !form || !kind || !aaToggle || !aaIncomePanel || !aaIncomeList || !aaExpenseWrap || !aaExpenseSelect) return;
+  const updateCount = () => {
+    const checked = aaIncomeList.querySelectorAll('input[name="aa_income_ids"]:checked').length;
+    aaCount.textContent = checked > 0 ? `（已选 ${checked} 笔）` : '';
+  };
+  const filterIncomes = () => {
+    const query = (aaSearch?.value || '').trim().toLowerCase();
+    aaIncomeList.querySelectorAll('[data-aa-income-row]').forEach(row => {
+      const text = (row.dataset.search || row.textContent || '').toLowerCase();
+      row.classList.toggle('hidden', !!query && !text.includes(query));
+    });
+  };
+  const syncAa = () => {
+    const isBill = form.dataset.quickForm === 'bill';
+    const isExpense = isBill && kind.value === 'expense';
+    const isIncome = isBill && kind.value === 'income';
+    const priv = !!isPrivate?.checked;
+    aaToggleWrap.classList.toggle('hidden', !isExpense);
+    aaToggle.disabled = !isExpense;
+    if (!isExpense) aaToggle.checked = false;
+    const showIncomePanel = isExpense && aaToggle.checked;
+    aaIncomePanel.classList.toggle('hidden', !showIncomePanel);
+    const rows = aaIncomeList.querySelectorAll('[data-aa-income-row]');
+    const hasRows = rows.length > 0;
+    aaIncomeList.classList.toggle('hidden', priv || !hasRows);
+    if (aaIncomeEmpty) aaIncomeEmpty.classList.toggle('hidden', priv || hasRows);
+    if (aaPrivateHint) aaPrivateHint.classList.toggle('hidden', !priv);
+    if (aaSearch) aaSearch.classList.toggle('hidden', priv || !hasRows);
+    aaIncomeList.querySelectorAll('input[name="aa_income_ids"]').forEach(box => {
+      box.disabled = !showIncomePanel || priv;
+      if (!showIncomePanel || priv) box.checked = false;
+    });
+    const showExpenseSelect = isIncome && !priv && aaExpenseSelect.options.length > 1;
+    aaExpenseWrap.classList.toggle('hidden', !showExpenseSelect);
+    aaExpenseSelect.disabled = !showExpenseSelect;
+    if (!showExpenseSelect) aaExpenseSelect.value = '';
+    filterIncomes();
+    updateCount();
+  };
+  root.harukaUpdateQuickAaAfterSave = payload => {
+    if (Array.isArray(payload.linked_aa_income_ids) && payload.linked_aa_income_ids.length) {
+      const removed = new Set(payload.linked_aa_income_ids.map(String));
+      aaIncomeList.querySelectorAll('[data-aa-income-row]').forEach(row => {
+        if (removed.has(row.dataset.aaIncomeId)) row.remove();
+      });
+    }
+    if (payload.aa_expense_option) {
+      const opt = document.createElement('option');
+      opt.value = String(payload.aa_expense_option.id);
+      opt.textContent = payload.aa_expense_option.label;
+      aaExpenseSelect.insertBefore(opt, aaExpenseSelect.options[1] || null);
+    }
+    if (payload.aa_income_option) {
+      const item = payload.aa_income_option;
+      const row = document.createElement('label');
+      row.dataset.aaIncomeRow = '';
+      row.dataset.aaIncomeId = String(item.id);
+      row.dataset.search = `${item.account_name} ${item.category} ${item.note} ${item.amount}`;
+      row.className = 'flex cursor-pointer items-center justify-between gap-2 px-2.5 py-2 text-xs hover:bg-gray-50';
+      const left = document.createElement('span');
+      left.className = 'flex min-w-0 items-center gap-2';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.name = 'aa_income_ids';
+      box.value = String(item.id);
+      box.className = 'shrink-0';
+      const text = document.createElement('span');
+      text.className = 'min-w-0 truncate text-gray-700';
+      const timeEl = document.createElement('time');
+      timeEl.dataset.utcTime = item.happened_at;
+      timeEl.className = 'text-gray-400';
+      timeEl.textContent = item.happened_at;
+      text.append(timeEl, ` · ${item.account_name} · ${item.category}`);
+      if (item.note) {
+        const noteSpan = document.createElement('span');
+        noteSpan.className = 'text-gray-500';
+        noteSpan.textContent = item.note;
+        text.append(' · ', noteSpan);
+      }
+      left.append(box, text);
+      const amountSpan = document.createElement('span');
+      amountSpan.className = 'shrink-0 font-mono text-green-600';
+      amountSpan.textContent = item.amount;
+      row.append(left, amountSpan);
+      aaIncomeList.prepend(row);
+      if (window.harukaInitLocalTimes) window.harukaInitLocalTimes(row);
+    }
+    aaToggle.checked = false;
+    aaExpenseSelect.value = '';
+    if (aaSearch) aaSearch.value = '';
+    syncAa();
+  };
+  kind.addEventListener('change', syncAa);
+  aaToggle.addEventListener('change', syncAa);
+  if (isPrivate) isPrivate.addEventListener('change', syncAa);
+  if (aaSearch) aaSearch.addEventListener('input', filterIncomes);
+  aaIncomeList.addEventListener('change', updateCount);
+  root.addEventListener('quick-mode-updated', syncAa);
+  syncAa();
 })();
 (() => {
   const kind = document.getElementById('quick-bill-kind');
@@ -1069,6 +1215,13 @@
       form.dispatchEvent(new Event('quick-transfer-reset'));
       if (amount) amount.dispatchEvent(new Event('input'));
     }
+    const aaToggle = form.querySelector('#quick-is-aa');
+    if (aaToggle) {
+      aaToggle.checked = false;
+      aaToggle.dispatchEvent(new Event('change'));
+    }
+    const aaExpense = form.querySelector('#quick-aa-expense');
+    if (aaExpense) aaExpense.value = '';
     const lockDate = document.getElementById('quick-time-lock');
     if (!lockDate?.checked && root.harukaSyncCurrentTime) root.harukaSyncCurrentTime(true);
     if (amount) amount.focus();
@@ -1101,6 +1254,9 @@
         const payload = await readPayload(response);
         status.className = 'min-w-0 flex-1 text-sm text-green-700';
         status.textContent = `${payload.message || '保存成功'}，可以继续记录。`;
+        if (form.dataset.quickForm === 'bill' && root.harukaUpdateQuickAaAfterSave) {
+          root.harukaUpdateQuickAaAfterSave(payload);
+        }
         resetForNext(form);
         refreshAllBalances();
         if (form.dataset.quickForm === 'repayment') await root.harukaRefreshRepayments();

@@ -278,6 +278,8 @@ mod tests {
             is_food: true,
             is_private: false,
             refund_of_bill_id: None,
+            is_aa: false,
+            aa_of_bill_id: None,
             note: String::new(),
             happened_at: time(happened_at),
             created_at: time("2026-01-01 00:00:00").and_utc(),

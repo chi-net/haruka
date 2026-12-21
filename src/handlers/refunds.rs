@@ -23,41 +23,158 @@ type HandlerResult<T> = Result<T, (StatusCode, String)>;
 const TIME_FMT: &str = "%Y-%m-%dT%H:%M";
 const REFUND_CATEGORY: &str = "退款收入";
 
-/// Refunds remain real cash flows, but statistics attribute them to the original expense.
-pub(crate) struct RefundTotals(HashMap<i64, i64>);
+/// Refunds and AA incomes remain real cash flows, while statistics offset them against the linked expense.
+pub(crate) struct RefundTotals {
+    refunded: HashMap<i64, i64>,
+    aa_incomes: HashMap<i64, Vec<(i64, i64)>>,
+}
 
 impl RefundTotals {
     pub(crate) fn new<'a>(
         dek: &crypto::Dek,
         bills: impl IntoIterator<Item = &'a bill::Model>,
     ) -> Self {
-        let mut totals = HashMap::new();
+        let mut refunded = HashMap::new();
+        let mut aa_incomes: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
         for item in bills {
             if let Some(original) = item.refund_of_bill_id {
-                let total = totals.entry(original).or_insert(0_i64);
+                let total = refunded.entry(original).or_insert(0_i64);
                 *total = total.saturating_add(crypto::decrypt_cents(dek, &item.amount));
+            } else if let Some(original) = item.aa_of_bill_id {
+                if item.kind == "income" {
+                    aa_incomes
+                        .entry(original)
+                        .or_default()
+                        .push((item.account_id, crypto::decrypt_cents(dek, &item.amount)));
+                }
             }
         }
-        Self(totals)
+        Self {
+            refunded,
+            aa_incomes,
+        }
     }
 
     pub(crate) fn amount(&self, dek: &crypto::Dek, item: &bill::Model) -> i64 {
-        if item.refund_of_bill_id.is_some() || !matches!(item.kind.as_str(), "income" | "expense") {
+        if item.refund_of_bill_id.is_some()
+            || item.aa_of_bill_id.is_some()
+            || !matches!(item.kind.as_str(), "income" | "expense")
+        {
             return 0;
         }
         let amount = crypto::decrypt_cents(dek, &item.amount);
         if item.kind == "expense" {
+            let refund_total = self.refunded.get(&item.id).copied().unwrap_or(0);
+            let aa_total = self
+                .aa_incomes
+                .get(&item.id)
+                .map(|items| {
+                    items
+                        .iter()
+                        .fold(0_i64, |acc, &(_, cents)| acc.saturating_add(cents))
+                })
+                .unwrap_or(0);
             amount
-                .saturating_sub(self.0.get(&item.id).copied().unwrap_or(0))
+                .saturating_sub(refund_total)
+                .saturating_sub(aa_total)
                 .max(0)
         } else {
             amount
         }
     }
 
+    /// Converts the net bill amount to default currency, offsetting refunds and same-currency AA
+    /// incomes in native cents first and subtracting any cross-currency AA incomes after conversion.
+    pub(crate) fn converted_amount(
+        &self,
+        dek: &crypto::Dek,
+        item: &bill::Model,
+        account_currencies: &HashMap<i64, String>,
+        default_currency: &str,
+        rates: &currency::RateTable,
+    ) -> Result<i64, String> {
+        if item.refund_of_bill_id.is_some()
+            || item.aa_of_bill_id.is_some()
+            || !matches!(item.kind.as_str(), "income" | "expense")
+        {
+            return Ok(0);
+        }
+        let bill_currency = account_currencies
+            .get(&item.account_id)
+            .map(String::as_str)
+            .unwrap_or(default_currency);
+        let amount = crypto::decrypt_cents(dek, &item.amount);
+        if item.kind != "expense" {
+            return rates.convert(amount, bill_currency);
+        }
+        let refund_total = self.refunded.get(&item.id).copied().unwrap_or(0);
+        let mut same_currency_aa = 0_i64;
+        let mut cross_currency_aa_default = 0_i64;
+        if let Some(incomes) = self.aa_incomes.get(&item.id) {
+            for &(income_account_id, cents) in incomes {
+                let income_currency = account_currencies
+                    .get(&income_account_id)
+                    .map(String::as_str)
+                    .unwrap_or(default_currency);
+                if income_currency == bill_currency {
+                    same_currency_aa = same_currency_aa.saturating_add(cents);
+                } else {
+                    let converted = rates.convert(cents, income_currency)?;
+                    cross_currency_aa_default = cross_currency_aa_default.saturating_add(converted);
+                }
+            }
+        }
+        let native_net = amount
+            .saturating_sub(refund_total)
+            .saturating_sub(same_currency_aa)
+            .max(0);
+        let converted_net = rates.convert(native_net, bill_currency)?;
+        Ok(converted_net
+            .saturating_sub(cross_currency_aa_default)
+            .max(0))
+    }
+
+    pub(crate) fn has_aa_incomes(&self, bill_id: i64) -> bool {
+        self.aa_incomes.contains_key(&bill_id)
+    }
+
+    pub(crate) fn aa_same_currency_net(
+        &self,
+        dek: &crypto::Dek,
+        item: &bill::Model,
+        account_currencies: &HashMap<i64, String>,
+        default_currency: &str,
+    ) -> Option<i64> {
+        let incomes = self.aa_incomes.get(&item.id)?;
+        let bill_currency = account_currencies
+            .get(&item.account_id)
+            .map(String::as_str)
+            .unwrap_or(default_currency);
+        let mut same_currency_aa = 0_i64;
+        for &(income_account_id, cents) in incomes {
+            let income_currency = account_currencies
+                .get(&income_account_id)
+                .map(String::as_str)
+                .unwrap_or(default_currency);
+            if income_currency != bill_currency {
+                return None;
+            }
+            same_currency_aa = same_currency_aa.saturating_add(cents);
+        }
+        let refund_total = self.refunded.get(&item.id).copied().unwrap_or(0);
+        let amount = crypto::decrypt_cents(dek, &item.amount);
+        Some(
+            amount
+                .saturating_sub(refund_total)
+                .saturating_sub(same_currency_aa)
+                .max(0),
+        )
+    }
+
     pub(crate) fn status(&self, dek: &crypto::Dek, item: &bill::Model) -> &'static str {
-        if self.0.contains_key(&item.id) {
-            if self.amount(dek, item) == 0 {
+        if let Some(&refunded) = self.refunded.get(&item.id) {
+            let amount = crypto::decrypt_cents(dek, &item.amount);
+            if amount.saturating_sub(refunded) <= 0 {
                 "已退款"
             } else {
                 "部分退款"

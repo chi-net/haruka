@@ -20,6 +20,11 @@ pub struct Model {
     pub is_private: bool,
     /// 退款流水关联的原支出；余额保留流水，统计抵扣原支出而不计收入。
     pub refund_of_bill_id: Option<i64>,
+    /// 是否为 AA 支出；用于关联他人转回的 AA 收入并在统计中抵消。
+    #[sea_orm(default_value = false)]
+    pub is_aa: bool,
+    /// AA 收入关联的 AA 支出；余额保留流水，统计抵扣原支出而不计收入。
+    pub aa_of_bill_id: Option<i64>,
     pub note: String,
     pub happened_at: DateTime,
     pub created_at: DateTimeUtc,

@@ -8,8 +8,8 @@ use axum::{
 use chrono::{Datelike, Duration, NaiveDateTime};
 use rust_decimal::{prelude::ToPrimitive, Decimal};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder,
-    QuerySelect, Set, TransactionTrait,
+    sea_query::Expr, ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel,
+    QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -126,6 +126,24 @@ struct SavingsQuickOption {
     account_name: String,
 }
 
+#[derive(Clone, Serialize)]
+struct AaIncomeOption {
+    id: i64,
+    happened_at: String,
+    account_name: String,
+    category: String,
+    note: String,
+    amount: String,
+    checked: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct AaExpenseOption {
+    id: i64,
+    label: String,
+    selected: bool,
+}
+
 #[derive(Template)]
 #[template(path = "quick_entry_page.html")]
 struct QuickEntryPageTemplate {
@@ -142,6 +160,8 @@ struct QuickEntryPageTemplate {
     categories: Vec<CategoryOption>,
     quick_expense_categories: Vec<CategoryOption>,
     quick_income_categories: Vec<CategoryOption>,
+    aa_income_options: Vec<AaIncomeOption>,
+    aa_expense_options: Vec<AaExpenseOption>,
     happened_at: String,
     quick_entry_heading: String,
     quick_redirect_to: String,
@@ -163,11 +183,15 @@ struct BillFormTemplate {
     note: String,
     happened_at: String,
     is_private: bool,
+    is_aa: bool,
+    aa_of_bill_id: i64,
+    aa_income_options: Vec<AaIncomeOption>,
+    aa_expense_options: Vec<AaExpenseOption>,
     metadata_only: bool,
     cancel_url: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Default)]
 pub struct BillFormData {
     account_id: String,
     kind: String,
@@ -175,26 +199,20 @@ pub struct BillFormData {
     category: String,
     note: String,
     happened_at: String,
-    #[serde(default)]
     is_private: bool,
-    #[serde(default)]
+    is_aa: bool,
+    aa_income_ids: Vec<String>,
+    aa_of_bill_id: String,
     use_installment: bool,
-    #[serde(default)]
     installment_term: String,
-    #[serde(default)]
     installment_method: String,
-    #[serde(default)]
     installment_annual_rate: String,
-    #[serde(default)]
     installment_fee: String,
-    #[serde(default)]
     installment_first_due_date: String,
-    #[serde(default)]
     redirect_to: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Default)]
 pub struct BillUpdateFormData {
     category: String,
     note: String,
@@ -203,6 +221,10 @@ pub struct BillUpdateFormData {
     amount: Option<String>,
     happened_at: Option<String>,
     is_private: Option<bool>,
+    aa_form_present: bool,
+    is_aa: Option<bool>,
+    aa_income_ids: Vec<String>,
+    aa_of_bill_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -228,6 +250,12 @@ pub struct BillCreateResponse {
     message: String,
     redirect: String,
     count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    aa_expense_option: Option<AaExpenseOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    aa_income_option: Option<AaIncomeOption>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    linked_aa_income_ids: Vec<i64>,
 }
 
 #[derive(Deserialize)]
@@ -430,8 +458,119 @@ struct ParsedBill {
     note: String,
     happened_at: NaiveDateTime,
     is_private: bool,
+    is_aa: bool,
+    aa_income_ids: Vec<i64>,
+    aa_of_bill_id: Option<i64>,
     redirect_to: String,
     installment: Option<super::installments::NewPlan>,
+}
+
+fn parse_bool_field(value: &str) -> HandlerResult<bool> {
+    match value.trim() {
+        "true" | "1" | "on" => Ok(true),
+        "false" | "0" | "" => Ok(false),
+        _ => Err(bad_request("布尔选项格式不正确")),
+    }
+}
+
+fn parse_id_list(values: &[String]) -> HandlerResult<Vec<i64>> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in values {
+        for part in raw.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let id = trimmed
+                .parse::<i64>()
+                .map_err(|_| bad_request("AA 收入账单编号无效"))?;
+            if id <= 0 {
+                return Err(bad_request("AA 收入账单编号无效"));
+            }
+            if seen.insert(id) {
+                ids.push(id);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+fn parse_optional_aa_expense_id(value: &str) -> HandlerResult<Option<i64>> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed == "0" {
+        return Ok(None);
+    }
+    let id = trimmed
+        .parse::<i64>()
+        .map_err(|_| bad_request("关联的 AA 支出账单编号无效"))?;
+    if id <= 0 {
+        return Err(bad_request("关联的 AA 支出账单编号无效"));
+    }
+    Ok(Some(id))
+}
+
+impl BillFormData {
+    fn from_fields(fields: Vec<(String, String)>) -> HandlerResult<Self> {
+        let mut form = Self::default();
+        for (key, value) in fields {
+            match key.as_str() {
+                "account_id" => form.account_id = value,
+                "kind" => form.kind = value,
+                "amount" => form.amount = value,
+                "category" => form.category = value,
+                "note" => form.note = value,
+                "happened_at" => form.happened_at = value,
+                "is_private" => form.is_private = parse_bool_field(&value)?,
+                "is_aa" => form.is_aa = parse_bool_field(&value)?,
+                "aa_income_ids" => form.aa_income_ids.push(value),
+                "aa_of_bill_id" => form.aa_of_bill_id = value,
+                "use_installment" => form.use_installment = parse_bool_field(&value)?,
+                "installment_term" => form.installment_term = value,
+                "installment_method" => form.installment_method = value,
+                "installment_annual_rate" => form.installment_annual_rate = value,
+                "installment_fee" => form.installment_fee = value,
+                "installment_first_due_date" => form.installment_first_due_date = value,
+                "redirect_to" => form.redirect_to = Some(value),
+                _ => {}
+            }
+        }
+        Ok(form)
+    }
+}
+
+impl BillUpdateFormData {
+    fn from_fields(fields: Vec<(String, String)>) -> HandlerResult<Self> {
+        let mut form = Self::default();
+        let mut has_category = false;
+        let mut has_note = false;
+        for (key, value) in fields {
+            match key.as_str() {
+                "category" => {
+                    form.category = value;
+                    has_category = true;
+                }
+                "note" => {
+                    form.note = value;
+                    has_note = true;
+                }
+                "account_id" => form.account_id = Some(value),
+                "kind" => form.kind = Some(value),
+                "amount" => form.amount = Some(value),
+                "happened_at" => form.happened_at = Some(value),
+                "is_private" => form.is_private = Some(parse_bool_field(&value)?),
+                "aa_form_present" => form.aa_form_present = parse_bool_field(&value)?,
+                "is_aa" => form.is_aa = Some(parse_bool_field(&value)?),
+                "aa_income_ids" => form.aa_income_ids.push(value),
+                "aa_of_bill_id" => form.aa_of_bill_id = Some(value),
+                _ => return Err(bad_request("包含不支持的表单字段")),
+            }
+        }
+        if !has_category || !has_note {
+            return Err(bad_request("缺少分类或备注字段"));
+        }
+        Ok(form)
+    }
 }
 
 fn signed_amount(kind: &str, amount: i64) -> HandlerResult<i64> {
@@ -469,6 +608,17 @@ fn parse_form(form: BillFormData) -> HandlerResult<ParsedBill> {
     let happened_at = NaiveDateTime::parse_from_str(form.happened_at.trim(), TIME_FMT)
         .map_err(|_| bad_request("时间格式不正确"))?;
     super::validate_occurred_at(happened_at)?;
+    let aa_income_ids = if form.kind == "expense" {
+        parse_id_list(&form.aa_income_ids)?
+    } else {
+        Vec::new()
+    };
+    let is_aa = form.kind == "expense" && (form.is_aa || !aa_income_ids.is_empty());
+    let aa_of_bill_id = if form.kind == "income" {
+        parse_optional_aa_expense_id(&form.aa_of_bill_id)?
+    } else {
+        None
+    };
     Ok(ParsedBill {
         account_id,
         kind: form.kind,
@@ -477,6 +627,9 @@ fn parse_form(form: BillFormData) -> HandlerResult<ParsedBill> {
         note: form.note.trim().to_string(),
         happened_at,
         is_private: form.is_private,
+        is_aa,
+        aa_income_ids,
+        aa_of_bill_id,
         redirect_to: ledger_redirect(form.redirect_to.as_deref()).into(),
         installment: if form.use_installment {
             Some(super::installments::parse_input(
@@ -701,8 +854,8 @@ async fn ledger_rows(
             .get(&bill.account_id)
             .map(String::as_str)
             .unwrap_or(&default_currency);
-        let converted = rates
-            .convert(refunds.amount(dek, &bill), bill_currency)
+        let converted = refunds
+            .converted_amount(dek, &bill, &account_currencies, &default_currency, &rates)
             .map_err(err500)?;
         if summarize {
             if let Some(summary) = period_summary.as_deref_mut() {
@@ -750,22 +903,47 @@ async fn ledger_rows(
         let automatic_fee = transfer_fee_bill_ids.contains(&bill.id)
             || investment_fee_bill_ids.contains(&bill.id)
             || installment_fee_bill_ids.contains(&bill.id);
+        let aa_suffix = if !incoming && bill.is_aa {
+            if refunds.has_aa_incomes(bill.id) {
+                if converted == 0 {
+                    " · AA · 已全额抵消".into()
+                } else if let Some(same_net) =
+                    refunds.aa_same_currency_net(dek, &bill, &account_currencies, &default_currency)
+                {
+                    format!(" · AA · 自付 {}", currency::format(same_net, bill_currency))
+                } else {
+                    format!(
+                        " · AA · 自付 {}",
+                        currency::format(converted, &default_currency)
+                    )
+                }
+            } else {
+                " · AA".into()
+            }
+        } else {
+            String::new()
+        };
         rows.push(LedgerRow {
             happened_at: bill.happened_at.format(TIME_FMT).to_string(),
             record_type: if bill.refund_of_bill_id.is_some() {
                 "退款".into()
             } else if !refunds.status(dek, &bill).is_empty() {
                 format!(
-                    "支出{} · {}",
+                    "支出{}{} · {}",
                     if installment_plan_ids.contains_key(&bill.id) {
                         " · 分期"
                     } else {
                         ""
                     },
+                    aa_suffix,
                     refunds.status(dek, &bill)
                 )
             } else if incoming {
-                "收入".into()
+                if bill.aa_of_bill_id.is_some() {
+                    "收入 · AA抵消".into()
+                } else {
+                    "收入".into()
+                }
             } else if investment_fee_bill_ids.contains(&bill.id) {
                 "支出 · 定投手续费（自动）".into()
             } else if transfer_fee_bill_ids.contains(&bill.id) {
@@ -773,9 +951,9 @@ async fn ledger_rows(
             } else if installment_fee_bill_ids.contains(&bill.id) {
                 "支出 · 分期费用（自动）".into()
             } else if installment_plan_ids.contains_key(&bill.id) {
-                "支出 · 分期".into()
+                format!("支出 · 分期{aa_suffix}")
             } else {
-                "支出".into()
+                format!("支出{aa_suffix}")
             },
             account_name: account_names
                 .get(&bill.account_id)
@@ -827,6 +1005,8 @@ async fn ledger_rows(
             },
             delete_confirm: if refunded_bill_ids.contains(&bill.id) {
                 "确认删除这条账单及其全部退款流水？账户余额将按净影响回滚。".into()
+            } else if refunds.has_aa_incomes(bill.id) {
+                "确认删除这条 AA 支出？已关联的 AA 收入会保留并恢复为普通收入。".into()
             } else {
                 "确认删除这条账单？".into()
             },
@@ -1355,6 +1535,186 @@ async fn render_list(
     Ok(Html(html))
 }
 
+pub(crate) async fn unlink_aa_incomes_on<C: ConnectionTrait>(
+    db: &C,
+    expense_bill_id: i64,
+) -> HandlerResult<()> {
+    bill::Entity::update_many()
+        .col_expr(bill::Column::AaOfBillId, Expr::value(Option::<i64>::None))
+        .filter(bill::Column::AaOfBillId.eq(expense_bill_id))
+        .exec(db)
+        .await
+        .map_err(err500)?;
+    Ok(())
+}
+
+async fn validate_aa_expense_target_on<C: ConnectionTrait>(
+    db: &C,
+    expense_bill_id: i64,
+    is_private: bool,
+) -> HandlerResult<()> {
+    let target = bill::Entity::find_by_id(expense_bill_id)
+        .one(db)
+        .await
+        .map_err(err500)?
+        .ok_or_else(|| bad_request("关联的 AA 支出账单不存在"))?;
+    if target.kind != "expense" || !target.is_aa || target.refund_of_bill_id.is_some() {
+        return Err(bad_request("只能关联到已标注为 AA 的支出账单"));
+    }
+    if target.is_private != is_private {
+        return Err(bad_request("普通账单与隐私账单不能互相建立 AA 关联"));
+    }
+    Ok(())
+}
+
+async fn sync_aa_incomes_on<C: ConnectionTrait>(
+    db: &C,
+    expense_bill_id: i64,
+    is_private: bool,
+    selected_income_ids: &[i64],
+) -> HandlerResult<()> {
+    let selected: HashSet<i64> = selected_income_ids.iter().copied().collect();
+    if selected.contains(&expense_bill_id) {
+        return Err(bad_request("账单不能关联到自身"));
+    }
+    for &income_id in selected_income_ids {
+        let income = bill::Entity::find_by_id(income_id)
+            .one(db)
+            .await
+            .map_err(err500)?
+            .ok_or_else(|| bad_request("所选 AA 收入账单不存在"))?;
+        if income.kind != "income" || income.refund_of_bill_id.is_some() {
+            return Err(bad_request("只能勾选普通收入账单作为 AA 收入"));
+        }
+        if income.is_private != is_private {
+            return Err(bad_request("普通账单与隐私账单不能互相建立 AA 关联"));
+        }
+        if let Some(other_id) = income.aa_of_bill_id {
+            if other_id != expense_bill_id {
+                return Err(bad_request("所选收入已关联到其他 AA 支出，请先解除原关联"));
+            }
+        }
+    }
+    let existing = bill::Entity::find()
+        .filter(bill::Column::AaOfBillId.eq(expense_bill_id))
+        .all(db)
+        .await
+        .map_err(err500)?;
+    for item in existing {
+        if !selected.contains(&item.id) {
+            let mut active = item.into_active_model();
+            active.aa_of_bill_id = Set(None);
+            active.update(db).await.map_err(err500)?;
+        }
+    }
+    if !selected_income_ids.is_empty() {
+        bill::Entity::update_many()
+            .col_expr(bill::Column::AaOfBillId, Expr::value(Some(expense_bill_id)))
+            .filter(bill::Column::Id.is_in(selected_income_ids.iter().copied()))
+            .exec(db)
+            .await
+            .map_err(err500)?;
+    }
+    Ok(())
+}
+
+fn format_aa_expense_label(
+    happened_at: NaiveDateTime,
+    account_name: &str,
+    category: &str,
+    amount_text: &str,
+    note: &str,
+) -> String {
+    let date = happened_at.format("%Y-%m-%d");
+    if note.is_empty() {
+        format!("{date} · {account_name} · {category} · -{amount_text}")
+    } else {
+        format!("{date} · {account_name} · {category} · -{amount_text} · {note}")
+    }
+}
+
+async fn load_aa_options(
+    state: &AppState,
+    dek: &crypto::Dek,
+    is_private: bool,
+    editing_expense_id: Option<i64>,
+    selected_aa_expense_id: Option<i64>,
+    exclude_bill_id: Option<i64>,
+) -> HandlerResult<(Vec<AaIncomeOption>, Vec<AaExpenseOption>)> {
+    let accounts = account::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(err500)?;
+    let details: HashMap<i64, account_detail::Model> = account_detail::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(err500)?
+        .into_iter()
+        .map(|detail| (detail.account_id, detail))
+        .collect();
+    let account_names = account_display_names(dek, &accounts, &details);
+    let account_currencies: HashMap<i64, String> = accounts
+        .iter()
+        .map(|a| (a.id, a.currency.clone()))
+        .collect();
+    let default_currency = currency::default_currency(state).await.map_err(err500)?;
+    let all_bills = bill::Entity::find()
+        .filter(bill::Column::IsPrivate.eq(is_private))
+        .filter(bill::Column::RefundOfBillId.is_null())
+        .order_by_desc(bill::Column::HappenedAt)
+        .order_by_desc(bill::Column::Id)
+        .all(&state.db)
+        .await
+        .map_err(err500)?;
+    let mut income_options = Vec::new();
+    let mut expense_options = Vec::new();
+    for item in all_bills {
+        if exclude_bill_id == Some(item.id) {
+            continue;
+        }
+        let account_name = account_names
+            .get(&item.account_id)
+            .cloned()
+            .unwrap_or_else(|| "已删除账户".into());
+        let bill_currency = account_currencies
+            .get(&item.account_id)
+            .map(String::as_str)
+            .unwrap_or(&default_currency);
+        let amount_text = currency::format(crypto::decrypt_cents(dek, &item.amount), bill_currency);
+        let category = crypto::decrypt_string(dek, &item.category);
+        let note = crypto::decrypt_string(dek, &item.note);
+        if item.kind == "income" {
+            let linked_here =
+                editing_expense_id.is_some() && item.aa_of_bill_id == editing_expense_id;
+            if linked_here || item.aa_of_bill_id.is_none() {
+                income_options.push(AaIncomeOption {
+                    id: item.id,
+                    happened_at: item.happened_at.format(TIME_FMT).to_string(),
+                    account_name,
+                    category,
+                    note,
+                    amount: format!("+{amount_text}"),
+                    checked: linked_here,
+                });
+            }
+        } else if item.kind == "expense" && item.is_aa {
+            expense_options.push(AaExpenseOption {
+                id: item.id,
+                label: format_aa_expense_label(
+                    item.happened_at,
+                    &account_name,
+                    &category,
+                    &amount_text,
+                    &note,
+                ),
+                selected: selected_aa_expense_id == Some(item.id),
+            });
+        }
+    }
+    income_options.sort_by(|a, b| b.checked.cmp(&a.checked));
+    Ok((income_options, expense_options))
+}
+
 pub async fn new_form(
     State(state): State<AppState>,
     Extension(SessionDek(dek)): Extension<SessionDek>,
@@ -1369,6 +1729,7 @@ pub async fn new_form(
     for item in bill::Entity::find()
         .filter(bill::Column::IsPrivate.eq(false))
         .filter(bill::Column::RefundOfBillId.is_null())
+        .filter(bill::Column::AaOfBillId.is_null())
         .all(&state.db)
         .await
         .map_err(err500)?
@@ -1479,6 +1840,8 @@ pub async fn new_form(
         .take(8)
         .cloned()
         .collect();
+    let (aa_income_options, aa_expense_options) =
+        load_aa_options(&state, &dek, false, None, None, None).await?;
     let html = QuickEntryPageTemplate {
         accounts,
         quick_bill_accounts,
@@ -1493,6 +1856,8 @@ pub async fn new_form(
         categories,
         quick_expense_categories,
         quick_income_categories,
+        aa_income_options,
+        aa_expense_options,
         happened_at: chrono::Utc::now().naive_utc().format(TIME_FMT).to_string(),
         quick_entry_heading: "记一笔".into(),
         quick_redirect_to: "/bills/new".into(),
@@ -1510,9 +1875,10 @@ pub async fn create(
     State(state): State<AppState>,
     Extension(SessionDek(dek)): Extension<SessionDek>,
     headers: HeaderMap,
-    Form(form): Form<BillFormData>,
+    Form(fields): Form<Vec<(String, String)>>,
 ) -> HandlerResult<Response> {
     let _balance_guard = state.balance_writes.lock().await;
+    let form = BillFormData::from_fields(fields)?;
     let parsed = parse_form(form)?;
     super::validate_entry_time_lock(&state.db, parsed.happened_at).await?;
     let redirect_to = parsed.redirect_to.clone();
@@ -1536,6 +1902,9 @@ pub async fn create(
     )
     .await?;
     let transaction = state.db.begin().await.map_err(err500)?;
+    if let Some(target_id) = parsed.aa_of_bill_id {
+        validate_aa_expense_target_on(&transaction, target_id, parsed.is_private).await?;
+    }
     let created_bill = bill::ActiveModel {
         account_id: Set(parsed.account_id),
         kind: Set(parsed.kind.clone()),
@@ -1544,6 +1913,8 @@ pub async fn create(
         category_id: Set(Some(category.id)),
         is_food: Set(category.is_food),
         is_private: Set(parsed.is_private),
+        is_aa: Set(parsed.is_aa),
+        aa_of_bill_id: Set(parsed.aa_of_bill_id),
         note: Set(crypto::encrypt(&dek, parsed.note.as_bytes())),
         happened_at: Set(parsed.happened_at),
         created_at: Set(chrono::Utc::now()),
@@ -1552,6 +1923,15 @@ pub async fn create(
     .insert(&transaction)
     .await
     .map_err(err500)?;
+    if parsed.is_aa && !parsed.aa_income_ids.is_empty() {
+        sync_aa_incomes_on(
+            &transaction,
+            created_bill.id,
+            parsed.is_private,
+            &parsed.aa_income_ids,
+        )
+        .await?;
+    }
     let plan_id = if let Some(installment) = parsed.installment {
         Some(
             super::installments::create_plan(
@@ -1572,11 +1952,49 @@ pub async fn create(
         .map(|id| format!("/installments/{id}"))
         .unwrap_or(redirect_to);
     if accepts_json(&headers) {
+        let detail = account_detail::Entity::find_by_id(account.id)
+            .one(&state.db)
+            .await
+            .map_err(err500)?;
+        let account_label = account_display_name(&dek, &account, detail.as_ref());
+        let amount_text = currency::format(parsed.amount, &account.currency);
+        let aa_expense_option = if !parsed.is_private && parsed.is_aa {
+            Some(AaExpenseOption {
+                id: created_bill.id,
+                label: format_aa_expense_label(
+                    parsed.happened_at,
+                    &account_label,
+                    &parsed.category,
+                    &amount_text,
+                    &parsed.note,
+                ),
+                selected: false,
+            })
+        } else {
+            None
+        };
+        let aa_income_option =
+            if !parsed.is_private && parsed.kind == "income" && parsed.aa_of_bill_id.is_none() {
+                Some(AaIncomeOption {
+                    id: created_bill.id,
+                    happened_at: parsed.happened_at.format(TIME_FMT).to_string(),
+                    account_name: account_label,
+                    category: parsed.category,
+                    note: parsed.note,
+                    amount: format!("+{amount_text}"),
+                    checked: false,
+                })
+            } else {
+                None
+            };
         Ok(Json(BillCreateResponse {
             ok: true,
             message: "收支已记录".into(),
             redirect,
             count: 1,
+            aa_expense_option,
+            aa_income_option,
+            linked_aa_income_ids: parsed.aa_income_ids,
         })
         .into_response())
     } else {
@@ -1628,13 +2046,7 @@ pub async fn create_batch(
             note: entry.note,
             happened_at: entry.happened_at,
             is_private: entry.is_private,
-            use_installment: false,
-            installment_term: String::new(),
-            installment_method: String::new(),
-            installment_annual_rate: String::new(),
-            installment_fee: String::new(),
-            installment_first_due_date: String::new(),
-            redirect_to: None,
+            ..Default::default()
         })?;
         super::validate_occurred_at_with_lock(parsed.happened_at, lock_days)?;
         if !accounts.contains_key(&parsed.account_id) {
@@ -1686,6 +2098,9 @@ pub async fn create_batch(
         message: format!("已批量记录 {count} 条收支"),
         redirect: "/bills".into(),
         count,
+        aa_expense_option: None,
+        aa_income_option: None,
+        linked_aa_income_ids: Vec::new(),
     }))
 }
 
@@ -1773,6 +2188,15 @@ pub async fn edit_form(
                 "/bills".into()
             }
         });
+    let (aa_income_options, aa_expense_options) = load_aa_options(
+        &state,
+        &dek,
+        b.is_private,
+        (b.kind == "expense").then_some(b.id),
+        b.aa_of_bill_id,
+        Some(b.id),
+    )
+    .await?;
     let html = BillFormTemplate {
         heading: if metadata_only {
             "编辑分期账单分类与备注".into()
@@ -1789,6 +2213,10 @@ pub async fn edit_form(
         note: crypto::decrypt_string(&dek, &b.note),
         happened_at: b.happened_at.format(TIME_FMT).to_string(),
         is_private: b.is_private,
+        is_aa: b.is_aa,
+        aa_of_bill_id: b.aa_of_bill_id.unwrap_or(0),
+        aa_income_options,
+        aa_expense_options,
         metadata_only,
         cancel_url,
     }
@@ -1802,9 +2230,10 @@ pub async fn update(
     Extension(SessionDek(dek)): Extension<SessionDek>,
     Extension(crate::privacy::PrivacyAccess(unlocked)): Extension<crate::privacy::PrivacyAccess>,
     Path(id): Path<i64>,
-    Form(form): Form<BillUpdateFormData>,
+    Form(fields): Form<Vec<(String, String)>>,
 ) -> HandlerResult<Redirect> {
     let _balance_guard = state.balance_writes.lock().await;
+    let form = BillUpdateFormData::from_fields(fields)?;
     ensure_not_transfer_fee(&state, id).await?;
     if investment_execution::Entity::find()
         .filter(investment_execution::Column::FeeBillId.eq(id))
@@ -1848,18 +2277,41 @@ pub async fn update(
             || form.amount.is_some()
             || form.happened_at.is_some()
             || form.is_private.is_some()
+            || form.aa_of_bill_id.is_some()
         {
-            return Err(bad_request("分期账单仅允许修改分类与备注"));
+            return Err(bad_request("分期账单仅允许修改分类、备注与 AA 关联"));
         }
         let category_name = form.category.trim();
         let category = selected_category(&state, &dek, "expense", category_name).await?;
         let is_private = b.is_private;
+        let update_aa =
+            form.aa_form_present || form.is_aa.is_some() || !form.aa_income_ids.is_empty();
+        let aa_income_ids = if update_aa {
+            parse_id_list(&form.aa_income_ids)?
+        } else {
+            Vec::new()
+        };
+        let next_is_aa = if update_aa {
+            form.is_aa.unwrap_or(false) || !aa_income_ids.is_empty()
+        } else {
+            b.is_aa
+        };
+        let transaction = state.db.begin().await.map_err(err500)?;
         let mut active = b.into_active_model();
         active.category = Set(crypto::encrypt(&dek, category_name.as_bytes()));
         active.category_id = Set(Some(category.id));
         active.is_food = Set(category.is_food);
+        active.is_aa = Set(next_is_aa);
         active.note = Set(crypto::encrypt(&dek, form.note.trim().as_bytes()));
-        active.update(&state.db).await.map_err(err500)?;
+        active.update(&transaction).await.map_err(err500)?;
+        if update_aa {
+            if next_is_aa {
+                sync_aa_incomes_on(&transaction, id, is_private, &aa_income_ids).await?;
+            } else {
+                unlink_aa_incomes_on(&transaction, id).await?;
+            }
+        }
+        transaction.commit().await.map_err(err500)?;
         return Ok(Redirect::to(&if is_private {
             "/privacy/bills".into()
         } else {
@@ -1867,6 +2319,10 @@ pub async fn update(
         }));
     }
     super::refunds::ensure_editable(&state, &b).await?;
+    let aa_form_present = form.aa_form_present;
+    let is_aa_explicit = form.is_aa.is_some();
+    let aa_of_bill_id_explicit = form.aa_of_bill_id.is_some();
+    let aa_income_ids_explicit = !form.aa_income_ids.is_empty();
     let parsed = parse_form(BillFormData {
         account_id: form.account_id.ok_or_else(|| bad_request("账户不能为空"))?,
         kind: form.kind.ok_or_else(|| bad_request("类型不能为空"))?,
@@ -1877,6 +2333,9 @@ pub async fn update(
             .happened_at
             .ok_or_else(|| bad_request("时间不能为空"))?,
         is_private: form.is_private.unwrap_or(false),
+        is_aa: form.is_aa.unwrap_or(false),
+        aa_income_ids: form.aa_income_ids,
+        aa_of_bill_id: form.aa_of_bill_id.unwrap_or_default(),
         use_installment: false,
         installment_term: String::new(),
         installment_method: String::new(),
@@ -1909,18 +2368,72 @@ pub async fn update(
         .await?;
         super::accounts::ensure_balance_delta(&state, &dek, parsed.account_id, new_signed).await?;
     }
+    let old_kind = b.kind.clone();
+    let old_is_private = b.is_private;
+    let old_is_aa = b.is_aa;
+    let old_aa_of_bill_id = b.aa_of_bill_id;
+    let update_expense_aa = aa_form_present || is_aa_explicit || aa_income_ids_explicit;
+    let update_income_aa = aa_form_present || aa_of_bill_id_explicit;
+    let next_is_aa = if parsed.kind == "expense" {
+        if update_expense_aa {
+            parsed.is_aa
+        } else {
+            old_is_aa
+        }
+    } else {
+        false
+    };
+    let next_aa_of_bill_id = if parsed.kind == "income" {
+        if update_income_aa {
+            parsed.aa_of_bill_id
+        } else {
+            old_aa_of_bill_id
+        }
+    } else {
+        None
+    };
+    let transaction = state.db.begin().await.map_err(err500)?;
+    if parsed.kind == "income" {
+        if let Some(target_id) = next_aa_of_bill_id {
+            if target_id == id {
+                return Err(bad_request("账单不能关联到自身"));
+            }
+            validate_aa_expense_target_on(&transaction, target_id, parsed.is_private).await?;
+        }
+        if old_kind == "expense" {
+            unlink_aa_incomes_on(&transaction, id).await?;
+        }
+    } else if old_is_private != parsed.is_private && !update_expense_aa {
+        if bill::Entity::find()
+            .filter(bill::Column::AaOfBillId.eq(id))
+            .one(&transaction)
+            .await
+            .map_err(err500)?
+            .is_some()
+        {
+            return Err(bad_request("更改隐私状态前请先解除已关联的 AA 收入"));
+        }
+    }
     let mut active = b.into_active_model();
     active.account_id = Set(parsed.account_id);
-    active.kind = Set(parsed.kind);
+    active.kind = Set(parsed.kind.clone());
     active.amount = Set(crypto::encrypt_cents(&dek, parsed.amount));
     active.category = Set(crypto::encrypt(&dek, parsed.category.as_bytes()));
     active.category_id = Set(Some(category.id));
     active.is_food = Set(category.is_food);
     active.is_private = Set(parsed.is_private);
+    active.is_aa = Set(next_is_aa);
+    active.aa_of_bill_id = Set(next_aa_of_bill_id);
     active.note = Set(crypto::encrypt(&dek, parsed.note.as_bytes()));
     active.happened_at = Set(parsed.happened_at);
-    let transaction = state.db.begin().await.map_err(err500)?;
     active.update(&transaction).await.map_err(err500)?;
+    if parsed.kind == "expense" && update_expense_aa {
+        if next_is_aa {
+            sync_aa_incomes_on(&transaction, id, parsed.is_private, &parsed.aa_income_ids).await?;
+        } else {
+            unlink_aa_incomes_on(&transaction, id).await?;
+        }
+    }
     if parsed.is_private {
         bill_share::Entity::delete_many()
             .filter(bill_share::Column::SourceBillId.eq(id))
@@ -2021,6 +2534,7 @@ pub async fn delete(
             .await
             .map_err(err500)?;
     }
+    unlink_aa_incomes_on(&transaction, id).await?;
     bill::Entity::delete_by_id(id)
         .exec(&transaction)
         .await

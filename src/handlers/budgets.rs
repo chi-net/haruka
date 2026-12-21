@@ -184,14 +184,12 @@ pub(crate) async fn current_statuses(
         if date > today || date < month_start.min(week_start).min(today) {
             continue;
         }
-        let native_amount = refunds.amount(dek, &item);
-        let bill_currency = account_currencies
-            .get(&item.account_id)
-            .map(String::as_str)
-            .unwrap_or(&default_currency);
-        let amount = rates
-            .convert(native_amount, bill_currency)
+        let amount = refunds
+            .converted_amount(dek, &item, &account_currencies, &default_currency, &rates)
             .map_err(err500)?;
+        if amount == 0 {
+            continue;
+        }
         if date == today {
             daily_used = daily_used
                 .checked_add(amount)

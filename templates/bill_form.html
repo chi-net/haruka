@@ -3,9 +3,10 @@
 {% block content %}
 <div {% if is_private %}data-privacy-sensitive{% endif %} hx-history="false">
 <h1 class="text-xl font-bold mb-4">{{ heading }}</h1>
-<form method="post" action="{{ action }}" class="bg-white rounded-lg border border-gray-200 p-4 space-y-4 max-w-md">
+<form method="post" action="{{ action }}" class="bg-white rounded-lg border border-gray-200 p-4 space-y-4 max-w-xl">
+  <input type="hidden" name="aa_form_present" value="1">
   {% if metadata_only %}
-  <p class="text-sm text-gray-600">分期账单仅可修改分类与备注；金额、账户、时间、隐私状态及分期计划保持不变。</p>
+  <p class="text-sm text-gray-600">分期账单仅可修改分类与备注（可同时标注 AA 关联）；金额、账户、时间、隐私状态及分期计划保持不变。</p>
   {% else %}
   <div>
     <label class="block text-sm text-gray-600 mb-1">类型</label>
@@ -36,7 +37,7 @@
     <select id="bill-category" name="category" required class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
       {% for c in categories %}<option value="{{ c.name }}" data-kind="{{ c.kind }}" {% if c.name == category %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
     </select>
-    <p class="text-xs text-gray-400 mt-1">如果需要修改分类，请前往设置页。</p>
+    <p class="text-xs text-gray-400 mt-1">如果需要修改分类，请前往分类管理页。</p>
   </div>
   {% if !metadata_only %}
   <div data-utc-field>
@@ -49,7 +50,47 @@
     <label class="block text-sm text-gray-600 mb-1">备注</label>
     <input name="note" value="{{ note }}" class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
   </div>
+  <div id="bill-aa-expense-section" class="space-y-2 rounded-lg border border-gray-200 bg-gray-50 p-3">
+    <label class="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-gray-700">
+      <input id="bill-is-aa" type="checkbox" name="is_aa" value="true" {% if is_aa %}checked{% endif %}>
+      <span>AA 支出</span>
+    </label>
+    <p class="text-xs text-gray-500">勾选后可关联一笔或多笔他人转回的收入，统计时自动抵消，只计你自己的那一份；取消勾选会解除已关联收入。</p>
+    <div id="bill-aa-incomes-panel" class="space-y-2 pt-1{% if !is_aa %} hidden{% endif %}">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs font-medium text-gray-700">关联的 AA 收入<span id="bill-aa-selected-count" class="ml-1 text-gray-500"></span></span>
+        {% if !aa_income_options.is_empty() %}
+        <input id="bill-aa-income-filter" type="search" placeholder="筛选账户 / 分类 / 备注 / 金额" class="w-full sm:w-56 rounded border border-gray-300 bg-white px-2.5 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500">
+        {% endif %}
+      </div>
+      {% if aa_income_options.is_empty() %}
+      <p class="text-xs text-gray-500">暂无可关联的未挂钩收入；保存为 AA 支出后，也可以在新建或编辑收入时直接挂到这笔支出下。</p>
+      {% else %}
+      <div id="bill-aa-income-list" class="max-h-56 overflow-y-auto divide-y divide-gray-100 rounded border border-gray-200 bg-white">
+        {% for item in aa_income_options %}
+        <label data-bill-aa-row data-search="{{ item.account_name }} {{ item.category }} {{ item.note }} {{ item.amount }}" class="flex cursor-pointer items-center justify-between gap-2 px-2.5 py-2 text-xs hover:bg-gray-50">
+          <span class="flex min-w-0 items-center gap-2">
+            <input type="checkbox" name="aa_income_ids" value="{{ item.id }}" {% if item.checked %}checked{% endif %} class="shrink-0">
+            <span class="min-w-0 truncate text-gray-700"><time data-utc-time="{{ item.happened_at }}" class="text-gray-400">{{ item.happened_at }}</time> · {{ item.account_name }} · {{ item.category }}{% if !item.note.is_empty() %} · <span class="text-gray-500">{{ item.note }}</span>{% endif %}</span>
+          </span>
+          <span class="shrink-0 font-mono text-green-600">{{ item.amount }}</span>
+        </label>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+  </div>
   {% if !metadata_only %}
+  <div id="bill-aa-income-section" class="space-y-1.5 rounded-lg border border-gray-200 bg-gray-50 p-3{% if kind != "income" %} hidden{% endif %}">
+    <label for="bill-aa-expense" class="block text-sm font-medium text-gray-700">关联到 AA 支出（可选）</label>
+    <select id="bill-aa-expense" name="aa_of_bill_id" class="w-full rounded border border-gray-300 bg-white px-3 py-1.5 text-sm">
+      <option value="" {% if aa_of_bill_id == 0 %}selected{% endif %}>不关联（作为普通收入）</option>
+      {% for exp in aa_expense_options %}
+      <option value="{{ exp.id }}" {% if exp.selected %}selected{% endif %}>{{ exp.label }}</option>
+      {% endfor %}
+    </select>
+    <p class="text-xs text-gray-500">挂到某笔 AA 支出后，这笔收入不计入收入统计，而用于抵扣该 AA 支出金额。</p>
+  </div>
   <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="is_private" value="true" {% if is_private %}checked{% endif %}>设为隐私账单</label>
   <p class="text-xs text-gray-500">隐私账单的分类与备注仅在隐私模式显示；设为隐私会撤销已有公开分享。</p>
   {% endif %}
@@ -63,8 +104,37 @@
 (() => {
   const category = document.getElementById('bill-category');
   const kinds = document.querySelectorAll('input[name="kind"]');
+  const aaExpenseSection = document.getElementById('bill-aa-expense-section');
+  const aaIncomeSection = document.getElementById('bill-aa-income-section');
+  const isAa = document.getElementById('bill-is-aa');
+  const aaPanel = document.getElementById('bill-aa-incomes-panel');
+  const aaList = document.getElementById('bill-aa-income-list');
+  const aaFilter = document.getElementById('bill-aa-income-filter');
+  const aaCount = document.getElementById('bill-aa-selected-count');
+  const aaExpenseSelect = document.getElementById('bill-aa-expense');
+  const currentKind = () => document.querySelector('input[name="kind"]:checked')?.value || 'expense';
+  const updateCount = () => {
+    if (!aaCount || !aaList) return;
+    const checked = aaList.querySelectorAll('input[name="aa_income_ids"]:checked').length;
+    aaCount.textContent = checked > 0 ? `（已选 ${checked} 笔）` : '';
+  };
+  const updateAa = () => {
+    const isExpense = currentKind() === 'expense';
+    if (aaExpenseSection) aaExpenseSection.classList.toggle('hidden', !isExpense);
+    if (isAa) isAa.disabled = !isExpense;
+    const showIncomes = isExpense && !!isAa?.checked;
+    if (aaPanel) aaPanel.classList.toggle('hidden', !showIncomes);
+    if (aaList) {
+      aaList.querySelectorAll('input[name="aa_income_ids"]').forEach(box => {
+        box.disabled = !showIncomes;
+      });
+    }
+    if (aaIncomeSection) aaIncomeSection.classList.toggle('hidden', isExpense);
+    if (aaExpenseSelect) aaExpenseSelect.disabled = isExpense;
+    updateCount();
+  };
   const updateCategories = () => {
-    const kind = document.querySelector('input[name="kind"]:checked')?.value || 'expense';
+    const kind = currentKind();
     let first = null;
     let selectedVisible = false;
     for (const option of category.options) {
@@ -75,8 +145,20 @@
       if (visible && option.selected) selectedVisible = true;
     }
     if (!selectedVisible && first) first.selected = true;
+    updateAa();
   };
   kinds.forEach(input => input.addEventListener('change', updateCategories));
+  if (isAa) isAa.addEventListener('change', updateAa);
+  if (aaList) aaList.addEventListener('change', updateCount);
+  if (aaFilter && aaList) {
+    aaFilter.addEventListener('input', () => {
+      const q = aaFilter.value.trim().toLowerCase();
+      aaList.querySelectorAll('[data-bill-aa-row]').forEach(row => {
+        const text = (row.dataset.search || row.textContent || '').toLowerCase();
+        row.classList.toggle('hidden', !!q && !text.includes(q));
+      });
+    });
+  }
   updateCategories();
 })();
 </script>

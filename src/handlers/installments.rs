@@ -2040,6 +2040,7 @@ async fn hard_delete_returned_plan(
             .await
             .map_err(err500)?;
     }
+    super::bills::unlink_aa_incomes_on(tx, original.id).await?;
     bill::Entity::delete_by_id(original.id)
         .exec(tx)
         .await
@@ -2133,6 +2134,7 @@ pub async fn set_paid(
                 .map_err(err500)?;
         }
         if let Some(bill_id) = item.charge_bill_id {
+            super::bills::unlink_aa_incomes_on(&transaction, bill_id).await?;
             bill::Entity::delete_by_id(bill_id)
                 .exec(&transaction)
                 .await

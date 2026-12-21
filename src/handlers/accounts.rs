@@ -1054,13 +1054,27 @@ pub async fn detail(
                 record_type: if item.refund_of_bill_id.is_some() {
                     "退款".into()
                 } else if !refunds.status(&dek, &item).is_empty() {
-                    format!("支出 · {}", refunds.status(&dek, &item))
+                    format!(
+                        "支出{} · {}",
+                        if item.is_aa { " · AA" } else { "" },
+                        refunds.status(&dek, &item)
+                    )
                 } else if incoming {
-                    "收入".into()
+                    if item.aa_of_bill_id.is_some() {
+                        "收入 · AA抵消".into()
+                    } else {
+                        "收入".into()
+                    }
                 } else if transfer_fee_bill_ids.contains(&item.id) {
                     "支出 · 转账手续费（自动）".into()
                 } else if installment_plans.contains_key(&item.id) {
-                    "支出 · 分期".into()
+                    if item.is_aa {
+                        "支出 · 分期 · AA".into()
+                    } else {
+                        "支出 · 分期".into()
+                    }
+                } else if item.is_aa {
+                    "支出 · AA".into()
                 } else {
                     "支出".into()
                 },
@@ -1833,6 +1847,22 @@ pub async fn delete(
     if target.kind == "investment_fund" {
         crate::investment_funds::ensure_unused(&state, &dek, id).await?;
         let transaction = state.db.begin().await.map_err(err500)?;
+        let account_bill_ids: Vec<i64> = bill::Entity::find()
+            .select_only()
+            .column(bill::Column::Id)
+            .filter(bill::Column::AccountId.eq(id))
+            .into_tuple::<i64>()
+            .all(&transaction)
+            .await
+            .map_err(err500)?;
+        if !account_bill_ids.is_empty() {
+            bill::Entity::update_many()
+                .col_expr(bill::Column::AaOfBillId, Expr::value(Option::<i64>::None))
+                .filter(bill::Column::AaOfBillId.is_in(account_bill_ids))
+                .exec(&transaction)
+                .await
+                .map_err(err500)?;
+        }
         account::Entity::delete_by_id(id)
             .exec(&transaction)
             .await
@@ -1854,6 +1884,22 @@ pub async fn delete(
             crate::investment_funds::ensure_unused(&state, &dek, child.id).await?;
         }
         let transaction = state.db.begin().await.map_err(err500)?;
+        let account_bill_ids: Vec<i64> = bill::Entity::find()
+            .select_only()
+            .column(bill::Column::Id)
+            .filter(bill::Column::AccountId.eq(id))
+            .into_tuple::<i64>()
+            .all(&transaction)
+            .await
+            .map_err(err500)?;
+        if !account_bill_ids.is_empty() {
+            bill::Entity::update_many()
+                .col_expr(bill::Column::AaOfBillId, Expr::value(Option::<i64>::None))
+                .filter(bill::Column::AaOfBillId.is_in(account_bill_ids))
+                .exec(&transaction)
+                .await
+                .map_err(err500)?;
+        }
         account::Entity::delete_by_id(id)
             .exec(&transaction)
             .await
@@ -1963,6 +2009,22 @@ pub async fn delete(
     if !fee_bill_ids.is_empty() {
         bill::Entity::delete_many()
             .filter(bill::Column::Id.is_in(fee_bill_ids))
+            .exec(&transaction)
+            .await
+            .map_err(err500)?;
+    }
+    let account_bill_ids: Vec<i64> = bill::Entity::find()
+        .select_only()
+        .column(bill::Column::Id)
+        .filter(bill::Column::AccountId.eq(id))
+        .into_tuple::<i64>()
+        .all(&transaction)
+        .await
+        .map_err(err500)?;
+    if !account_bill_ids.is_empty() {
+        bill::Entity::update_many()
+            .col_expr(bill::Column::AaOfBillId, Expr::value(Option::<i64>::None))
+            .filter(bill::Column::AaOfBillId.is_in(account_bill_ids))
             .exec(&transaction)
             .await
             .map_err(err500)?;

@@ -1093,17 +1093,12 @@ pub async fn show(
     let mut month_income = 0i64;
     let mut month_expense = 0i64;
     for bill in &bills {
-        let native_amount = refunds.amount(&dek, bill);
-        if native_amount == 0 {
+        let amount = refunds
+            .converted_amount(&dek, bill, &account_currencies, &default_currency, &rates)
+            .map_err(err500)?;
+        if amount == 0 {
             continue;
         }
-        let bill_currency = account_currencies
-            .get(&bill.account_id)
-            .map(String::as_str)
-            .unwrap_or(&default_currency);
-        let amount = rates
-            .convert(native_amount, bill_currency)
-            .map_err(err500)?;
         let is_income = bill.kind == "income";
         let target = if is_income {
             &mut total_income

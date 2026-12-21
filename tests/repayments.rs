@@ -2547,3 +2547,242 @@ async fn quick_entry_ranks_frequent_picks_adds_date_lock_and_removes_batch_ui() 
     assert!(frequent_cat_pos < default_cat_pos);
     assert!(!cat_section.contains("私密分类不该置顶"));
 }
+
+#[tokio::test]
+async fn aa_expense_offsets_multiple_linked_incomes_across_stats_and_preserves_balances() {
+    let app = TestApp::start().await;
+    let card = app.account("credit_card", "CNY").await;
+    let cash_a = app.asset_account("CNY").await;
+    let cash_b = app.asset_account("CNY").await;
+    app.force_balance(cash_a, "1000").await;
+    app.force_balance(cash_b, "500").await;
+
+    // 开启月预算 150，用于验证 AA 抵消后只计自己那份 100（不超预算）。
+    assert_eq!(
+        app.post(
+            "/budgets",
+            &[
+                ("daily_amount", String::new()),
+                ("weekly_amount", String::new()),
+                ("monthly_amount", "150".into()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+
+    let now_str = (chrono::Utc::now() - chrono::Duration::minutes(5))
+        .format("%Y-%m-%dT%H:%M")
+        .to_string();
+
+    // 先记一笔普通聚餐支出 300（信用卡，餐饮分类）和两笔普通历史收入（100 和 80，不同账户不同分类）。
+    assert_eq!(
+        app.post(
+            "/bills",
+            &[
+                ("account_id", card.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "300".into()),
+                ("category", "餐饮".into()),
+                ("note", "团队聚餐".into()),
+                ("happened_at", now_str.clone()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let dinner_id = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+
+    assert_eq!(
+        app.post(
+            "/bills",
+            &[
+                ("account_id", cash_a.to_string()),
+                ("kind", "income".into()),
+                ("amount", "100".into()),
+                ("category", "工资".into()),
+                ("note", "张三AA".into()),
+                ("happened_at", now_str.clone()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let inc1 = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+
+    assert_eq!(
+        app.post(
+            "/bills",
+            &[
+                ("account_id", cash_b.to_string()),
+                ("kind", "income".into()),
+                ("amount", "80".into()),
+                ("category", "其他收入".into()),
+                ("note", "李四AA".into()),
+                ("happened_at", now_str.clone()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let inc2 = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+
+    // 再记一笔隐私收入 50，验证不能挂到普通 AA 支出下。
+    assert_eq!(
+        app.post(
+            "/bills",
+            &[
+                ("account_id", cash_a.to_string()),
+                ("kind", "income".into()),
+                ("amount", "50".into()),
+                ("category", "其他收入".into()),
+                ("note", "隐私收入".into()),
+                ("is_private", "true".into()),
+                ("happened_at", now_str.clone()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let private_inc = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+
+    // 尝试把隐私收入挂到普通 AA 支出必须被拒绝。
+    let cross_privacy = app
+        .post(
+            &format!("/bills/{dinner_id}/edit"),
+            &[
+                ("aa_form_present", "1".into()),
+                ("account_id", card.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "300".into()),
+                ("category", "餐饮".into()),
+                ("note", "团队聚餐".into()),
+                ("happened_at", now_str.clone()),
+                ("is_aa", "true".into()),
+                ("aa_income_ids", private_inc.to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(cross_privacy.status(), StatusCode::BAD_REQUEST);
+
+    // 编辑历史支出，标注为 AA 支出并一次性挂钩 inc1 和 inc2 两笔历史收入。
+    assert_eq!(
+        app.post(
+            &format!("/bills/{dinner_id}/edit"),
+            &[
+                ("aa_form_present", "1".into()),
+                ("account_id", card.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "300".into()),
+                ("category", "餐饮".into()),
+                ("note", "团队聚餐".into()),
+                ("happened_at", now_str.clone()),
+                ("is_aa", "true".into()),
+                ("aa_income_ids", inc1.to_string()),
+                ("aa_income_ids", inc2.to_string()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+
+    // 再新建第 3 笔收入 20（使用任意自定义收入分类），直接在记一笔收入侧挂钩到 dinner_id（总 AA 收入 = 200，自付 = 100）。
+    assert_eq!(
+        app.post(
+            "/categories",
+            &[("kind", "income".into()), ("name", "人情往来".into())]
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        app.post(
+            "/bills",
+            &[
+                ("account_id", cash_a.to_string()),
+                ("kind", "income".into()),
+                ("amount", "20".into()),
+                ("category", "人情往来".into()),
+                ("note", "王五AA".into()),
+                ("happened_at", now_str.clone()),
+                ("aa_of_bill_id", dinner_id.to_string()),
+            ],
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let inc3 = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+
+    // 不能把已挂到 dinner_id 的 inc1 重复挂到另一笔 AA 支出下。
+    let dup_link = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", card.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "120".into()),
+                ("category", "餐饮".into()),
+                ("note", "另一笔AA".into()),
+                ("happened_at", now_str.clone()),
+                ("is_aa", "true".into()),
+                ("aa_income_ids", inc1.to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(dup_link.status(), StatusCode::BAD_REQUEST);
+
+    // 真实账户余额不受 AA 抵消影响：
+    // card = -300, cash_a = 1000 + 100 + 50(隐私) + 20 = 1170, cash_b = 500 + 80 = 580
+    assert_eq!(app.balance(card).await, "CNY -300.00");
+    assert_eq!(app.balance(cash_a).await, "CNY 1170.00");
+    assert_eq!(app.balance(cash_b).await, "CNY 580.00");
+
+    // 仪表板：总收入仅含未关联的隐私收入 50，总支出只计自付部分 100，预算已用 100（剩余 50）。
+    let dashboard = app.get("/dashboard").await.text().await.unwrap();
+    assert!(dashboard.contains("+CNY 50.00"), "{dashboard}");
+    assert!(dashboard.contains("-CNY 100.00"), "{dashboard}");
+    assert!(dashboard.contains("CNY 100.00"), "{dashboard}");
+    assert!(dashboard.contains("剩余 CNY 50.00"), "{dashboard}");
+
+    // 账单页：本月支出 100，本月收入 50，明细正确标注 AA 自付和 AA 抵消。
+    let bills_page = app.get("/bills").await.text().await.unwrap();
+    assert!(
+        bills_page.contains("支出 · AA · 自付 CNY 100.00"),
+        "{bills_page}"
+    );
+    assert!(bills_page.contains("收入 · AA抵消"), "{bills_page}");
+    assert!(bills_page.contains("-CNY 100.00"), "{bills_page}");
+    assert!(bills_page.contains("+CNY 50.00"), "{bills_page}");
+
+    // 统计页：同样只计自付支出 100 与净收入 50。
+    let stats_page = app.get("/statistics").await.text().await.unwrap();
+    assert!(stats_page.contains("CNY 100.00"), "{stats_page}");
+    assert!(stats_page.contains("CNY 50.00"), "{stats_page}");
+
+    // 删除 AA 支出时，关联的 3 笔收入不被删除，且自动解除挂钩恢复为普通收入。
+    assert_eq!(
+        app.post(&format!("/bills/{dinner_id}/delete"), &[])
+            .await
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        app.scalar(&format!(
+            "SELECT COUNT(*) AS value FROM bills WHERE id IN ({inc1}, {inc2}, {inc3}) AND aa_of_bill_id IS NULL"
+        ))
+        .await,
+        3
+    );
+    // 解除后收入汇总恢复为 100 + 80 + 20 + 50 = 250，支出为 0。
+    let dashboard_after = app.get("/dashboard").await.text().await.unwrap();
+    assert!(dashboard_after.contains("+CNY 250.00"), "{dashboard_after}");
+    assert!(dashboard_after.contains("-CNY 0.00"), "{dashboard_after}");
+}
