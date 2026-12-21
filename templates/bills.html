@@ -107,7 +107,7 @@
       <th class="text-left px-4 py-2 font-medium">时间</th>
       <th class="text-left px-4 py-2 font-medium">类型</th>
       <th class="text-left px-4 py-2 font-medium">账户</th>
-      <th class="text-left px-4 py-2 font-medium">分类 / 对象</th>
+      <th class="text-left px-4 py-2 font-medium whitespace-nowrap">分类 / 对象</th>
       <th class="text-left px-4 py-2 font-medium">备注</th>
       <th class="text-right px-4 py-2 font-medium">金额</th>
       <th class="px-4 py-2"></th>
@@ -117,33 +117,20 @@
     {% for record in records %}
     <tr {% if record.bill_id > 0 %}id="bill-{{ record.bill_id }}"{% endif %} class="transition-colors">
       <td class="px-4 py-2 text-gray-500 whitespace-nowrap"><time data-utc-time="{{ record.happened_at }}">{{ record.happened_at }}</time></td>
-      <td class="px-4 py-2">
-        <div class="whitespace-nowrap">{{ record.record_type }}</div>
-        {% if record.record_type == "支出 · 转账手续费（自动）" %}<p class="text-xs text-gray-500 mt-1">随对应转账一并撤销</p>{% endif %}
+      <td class="px-4 py-2 whitespace-nowrap">
+        <span>{{ record.record_type }}</span>
         {% match record.aa_parent %}
         {% when Some with (parent) %}
-        <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-500">
-          <span>挂钩母账单：<a href="{{ parent.url }}" {% if parent.is_hash %}hx-boost="false"{% endif %} class="text-blue-600 hover:underline">{{ parent.label }}</a></span>
-          {% if !record.aa_group_url.is_empty() && aa_group == 0 %}<a href="{{ record.aa_group_url }}" class="text-gray-400 hover:text-blue-600 hover:underline">同组</a>{% endif %}
-        </div>
+        <a href="{{ parent.url }}" {% if parent.is_hash %}hx-boost="false"{% endif %} title="{{ parent.label }}" class="ml-1.5 text-xs text-blue-600 hover:underline">母账单</a>
         {% when None %}
-        {% if record.is_aa %}
-        <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-gray-500">
-          {% if record.aa_children.is_empty() %}
-          <span class="text-gray-400">暂未挂钩子账单</span>
-          {% else %}
-          <span>子账单：</span>
-          {% for child in record.aa_children %}
-          <a href="{{ child.url }}" {% if child.is_hash %}hx-boost="false"{% endif %} class="text-blue-600 hover:underline">{{ child.label }}</a>
-          {% endfor %}
-          {% if !record.aa_group_url.is_empty() && aa_group == 0 %}<a href="{{ record.aa_group_url }}" class="text-gray-400 hover:text-blue-600 hover:underline">同组</a>{% endif %}
-          {% endif %}
-        </div>
+        {% if record.is_aa && !record.aa_children.is_empty() %}
+        <a href="{{ record.aa_group_url }}" title="{{ record.aa_children_summary }}" class="ml-1.5 text-xs text-blue-600 hover:underline">子账单({{ record.aa_children.len() }})</a>
         {% endif %}
         {% endmatch %}
+        {% if record.record_type == "支出 · 转账手续费（自动）" %}<p class="text-xs text-gray-500 mt-1">随对应转账一并撤销</p>{% endif %}
       </td>
-      <td class="px-4 py-2">{{ record.account_name }}</td>
-      <td class="px-4 py-2">{{ record.subject }}</td>
+      <td class="px-4 py-2 whitespace-nowrap">{{ record.account_name }}</td>
+      <td class="px-4 py-2 whitespace-nowrap">{{ record.subject }}</td>
       <td class="px-4 py-2 text-gray-500">{{ record.note }}</td>
       <td class="px-4 py-2 text-right font-mono whitespace-nowrap {{ record.money_class }}">{{ record.amount }}</td>
       <td class="px-4 py-2 text-right whitespace-nowrap">

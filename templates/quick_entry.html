@@ -15,43 +15,38 @@
     <form id="quick-form" method="post" action="/bills" data-quick-form="bill" hx-boost="false" class="space-y-4">
       <input type="hidden" name="redirect_to" value="{{ quick_redirect_to }}">
       <fieldset data-quick-fields="bill" class="space-y-3.5 min-w-0">
-        <select id="quick-bill-kind" name="kind" class="hidden" aria-label="收支类型"><option value="expense">支出</option><option value="income">收入</option></select>
+        <select id="quick-bill-kind" name="kind" class="sr-only" tabindex="-1" aria-label="收支类型"><option value="expense">支出</option><option value="income">收入</option></select>
         <div class="space-y-1.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2.5">
-              <label for="quick-bill-account" class="text-xs font-medium text-gray-500">账户</label>
-              <span data-account-balance-for="quick-bill-account" class="text-xs text-gray-400" aria-live="polite">正在读取余额…</span>
-            </div>
-            <select id="quick-bill-account" name="account_id" required class="max-w-full rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs">{% for a in accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <label for="quick-bill-account" class="text-xs font-medium text-gray-500">账户</label>
+            <span data-account-balance-for="quick-bill-account" class="text-xs text-gray-400" aria-live="polite">正在读取余额…</span>
           </div>
-          {% if !quick_bill_accounts.is_empty() %}
-          <div data-quick-chips-for="quick-bill-account" class="flex flex-wrap gap-1.5" role="group" aria-label="常用账户">
+          <select id="quick-bill-account" name="account_id" required tabindex="-1" class="sr-only">{% for a in accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
+          <div data-quick-chips-for="quick-bill-account" class="flex flex-wrap items-center gap-1.5" role="group" aria-label="账户选择">
             {% for a in quick_bill_accounts %}<button type="button" data-chip-value="{{ a.id }}" class="rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ a.name }}</button>{% endfor %}
+            <select data-chip-other aria-label="其他账户" hidden class="hidden max-w-full rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-blue-300"></select>
           </div>
-          {% endif %}
         </div>
         <div class="space-y-1.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
             <label for="quick-bill-category" class="text-xs font-medium text-gray-500">分类</label>
-            <select id="quick-bill-category" name="category" required class="max-w-full rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs">{% for c in categories %}<option value="{{ c.name }}" data-kind="{{ c.kind }}">{{ c.name }}</option>{% endfor %}</select>
           </div>
-          <div data-quick-chips-for="quick-bill-category" class="flex flex-wrap gap-1.5" role="group" aria-label="常用分类">
+          <select id="quick-bill-category" name="category" required tabindex="-1" class="sr-only">{% for c in categories %}<option value="{{ c.name }}" data-kind="{{ c.kind }}">{{ c.name }}</option>{% endfor %}</select>
+          <div data-quick-chips-for="quick-bill-category" class="flex flex-wrap items-center gap-1.5" role="group" aria-label="分类选择">
             {% for c in quick_expense_categories %}<button type="button" data-chip-value="{{ c.name }}" data-chip-kind="expense" class="rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ c.name }}</button>{% endfor %}
-            {% for c in quick_income_categories %}<button type="button" data-chip-value="{{ c.name }}" data-chip-kind="income" class="hidden rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ c.name }}</button>{% endfor %}
+            {% for c in quick_income_categories %}<button type="button" data-chip-value="{{ c.name }}" data-chip-kind="income" hidden class="hidden rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ c.name }}</button>{% endfor %}
+            <select data-chip-other aria-label="其他分类" hidden class="hidden max-w-full rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-blue-300"></select>
           </div>
         </div>
       </fieldset>
-      <fieldset data-quick-fields="transfer" disabled class="hidden grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2">
+      <fieldset data-quick-fields="transfer" disabled hidden class="hidden grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2">
         <div class="min-w-0 space-y-1.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <label for="quick-transfer-from" class="text-xs font-medium text-gray-500">转出账户</label>
-            <select id="quick-transfer-from" name="from_account_id" required class="max-w-full min-w-0 rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs">{% for a in accounts %}{% if a.kind != "credit_service" %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}" data-transfer-fee-rate="{{ a.transfer_fee_rate }}"{% if a.kind == "credit_card" %} disabled hidden{% endif %}>{{ a.name }}</option>{% endif %}{% endfor %}</select>
-          </div>
-          {% if !quick_transfer_from_accounts.is_empty() %}
-          <div data-quick-chips-for="quick-transfer-from" class="flex flex-wrap gap-1.5" role="group" aria-label="常用转出账户">
+          <label for="quick-transfer-from" class="block text-xs font-medium text-gray-500">转出账户</label>
+          <select id="quick-transfer-from" name="from_account_id" required tabindex="-1" class="sr-only">{% for a in accounts %}{% if a.kind != "credit_service" %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}" data-transfer-fee-rate="{{ a.transfer_fee_rate }}"{% if a.kind == "credit_card" %} disabled hidden{% endif %}>{{ a.name }}</option>{% endif %}{% endfor %}</select>
+          <div data-quick-chips-for="quick-transfer-from" class="flex flex-wrap items-center gap-1.5" role="group" aria-label="转出账户选择">
             {% for a in quick_transfer_from_accounts %}<button type="button" data-chip-value="{{ a.id }}" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ a.name }}</button>{% endfor %}
+            <select data-chip-other aria-label="其他转出账户" hidden class="hidden max-w-full rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300"></select>
           </div>
-          {% endif %}
           <div class="flex min-w-0 flex-wrap items-center gap-x-3">
             <span data-account-balance-for="quick-transfer-from" class="min-w-0 break-words text-xs text-gray-400" aria-live="polite">正在读取余额…</span>
             <button id="quick-transfer-all-balance" type="button" disabled aria-describedby="quick-transfer-all-balance-status" class="shrink-0 text-xs font-medium text-blue-700 hover:underline disabled:cursor-not-allowed disabled:opacity-50">全部余额</button>
@@ -59,42 +54,33 @@
           <p id="quick-transfer-all-balance-status" class="break-words text-xs text-gray-500" aria-live="polite">读取余额中…</p>
         </div>
         <div class="min-w-0 space-y-1.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <label for="quick-transfer-to" class="text-xs font-medium text-gray-500">转入账户</label>
-            <select id="quick-transfer-to" name="to_account_id" required class="max-w-full min-w-0 rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs">{% for a in ordinary_accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
-          </div>
-          {% if !quick_transfer_to_accounts.is_empty() %}
-          <div data-quick-chips-for="quick-transfer-to" class="flex flex-wrap gap-1.5" role="group" aria-label="常用转入账户">
+          <label for="quick-transfer-to" class="block text-xs font-medium text-gray-500">转入账户</label>
+          <select id="quick-transfer-to" name="to_account_id" required tabindex="-1" class="sr-only">{% for a in ordinary_accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
+          <div data-quick-chips-for="quick-transfer-to" class="flex flex-wrap items-center gap-1.5" role="group" aria-label="转入账户选择">
             {% for a in quick_transfer_to_accounts %}<button type="button" data-chip-value="{{ a.id }}" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ a.name }}</button>{% endfor %}
+            <select data-chip-other aria-label="其他转入账户" hidden class="hidden max-w-full rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300"></select>
           </div>
-          {% endif %}
           <p data-account-balance-for="quick-transfer-to" class="break-words text-xs text-gray-400" aria-live="polite">正在读取余额…</p>
           <p class="break-words text-xs text-gray-500">不能转入信用账户；有溢缴款的信用卡可转出。</p>
         </div>
       </fieldset>
-      <fieldset data-quick-fields="repayment" disabled class="hidden grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2">
+      <fieldset data-quick-fields="repayment" disabled hidden class="hidden grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2">
         <div class="min-w-0 space-y-1.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <label for="quick-repayment-to" class="text-xs font-medium text-gray-500">还款账户（信用账户）</label>
-            <select id="quick-repayment-to" name="to_account_id" required class="max-w-full min-w-0 rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs">{% for a in repayment_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
-          </div>
-          {% if !quick_repayment_to_accounts.is_empty() %}
-          <div data-quick-chips-for="quick-repayment-to" class="flex flex-wrap gap-1.5" role="group" aria-label="常用信用账户">
+          <label for="quick-repayment-to" class="block text-xs font-medium text-gray-500">还款账户（信用账户）</label>
+          <select id="quick-repayment-to" name="to_account_id" required tabindex="-1" class="sr-only">{% for a in repayment_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
+          <div data-quick-chips-for="quick-repayment-to" class="flex flex-wrap items-center gap-1.5" role="group" aria-label="信用账户选择">
             {% for a in quick_repayment_to_accounts %}<button type="button" data-chip-value="{{ a.id }}" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ a.name }}</button>{% endfor %}
+            <select data-chip-other aria-label="其他信用账户" hidden class="hidden max-w-full rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300"></select>
           </div>
-          {% endif %}
           <p data-account-balance-for="quick-repayment-to" class="text-xs text-gray-400" aria-live="polite">正在读取余额…</p>
         </div>
         <div class="min-w-0 space-y-1.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <label for="quick-repayment-from" class="text-xs font-medium text-gray-500">扣款账户（同币种）</label>
-            <select id="quick-repayment-from" name="from_account_id" required class="max-w-full min-w-0 rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs">{% for a in ordinary_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
-          </div>
-          {% if !quick_repayment_from_accounts.is_empty() %}
-          <div data-quick-chips-for="quick-repayment-from" class="flex flex-wrap gap-1.5" role="group" aria-label="常用扣款账户">
+          <label for="quick-repayment-from" class="block text-xs font-medium text-gray-500">扣款账户（同币种）</label>
+          <select id="quick-repayment-from" name="from_account_id" required tabindex="-1" class="sr-only">{% for a in ordinary_accounts %}<option value="{{ a.id }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
+          <div data-quick-chips-for="quick-repayment-from" class="flex flex-wrap items-center gap-1.5" role="group" aria-label="扣款账户选择">
             {% for a in quick_repayment_from_accounts %}<button type="button" data-chip-value="{{ a.id }}" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ a.name }}</button>{% endfor %}
+            <select data-chip-other aria-label="其他扣款账户" hidden class="hidden max-w-full rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300"></select>
           </div>
-          {% endif %}
           <p data-account-balance-for="quick-repayment-from" class="text-xs text-gray-400" aria-live="polite">正在读取余额…</p>
         </div>
         <p id="quick-repayment-debt" class="break-words text-xs text-gray-500 sm:col-span-2" aria-live="polite"></p>
@@ -150,7 +136,7 @@
         <p id="quick-repayment-preview" class="hidden break-words rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900 sm:col-span-2" aria-live="polite"></p>
         <p class="break-words text-xs text-gray-400 sm:col-span-2">仅记账，不会发起实际扣款。</p>
       </fieldset>
-      <fieldset data-quick-fields="savings" disabled class="hidden grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+      <fieldset data-quick-fields="savings" disabled hidden class="hidden grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
         <div class="sm:col-span-2"><label for="quick-savings-project" class="mb-1 block text-xs text-gray-500">攒钱项目</label><select id="quick-savings-project" name="project_id" required class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm">{% for project in savings_projects %}<option value="{{ project.id }}" data-currency="{{ project.currency }}">{{ project.name }} · {{ project.account_name }} · {{ project.currency }}</option>{% endfor %}</select><p class="mt-1 text-xs text-gray-500">从绑定账户冻结，不产生转账；需要用钱时可在攒钱页取回或兑现。</p></div>
       </fieldset>
       <p id="quick-entry-unavailable" class="hidden text-sm text-amber-700" role="status"></p>
@@ -297,14 +283,19 @@
       const select = document.getElementById(group.dataset.quickChipsFor);
       if (!select) return;
       const optionByValue = new Map(Array.from(select.options).map(option => [option.value, option]));
+      const visibleChipValues = new Set();
       let visibleCount = 0;
       group.querySelectorAll('[data-chip-value]').forEach(chip => {
         const option = optionByValue.get(chip.dataset.chipValue);
-        const kindMismatch = chip.dataset.chipKind && chip.dataset.chipKind !== kind.value;
-        const hidden = !option || option.disabled || option.hidden || kindMismatch;
-        chip.classList.toggle('hidden', hidden);
-        if (!hidden) visibleCount++;
-        const active = !hidden && select.value === chip.dataset.chipValue;
+        const kindMismatch = Boolean(chip.dataset.chipKind && chip.dataset.chipKind !== kind.value);
+        const isHidden = Boolean(!option || option.disabled || option.hidden || kindMismatch);
+        chip.hidden = isHidden;
+        chip.classList.toggle('hidden', isHidden);
+        if (!isHidden) {
+          visibleCount++;
+          visibleChipValues.add(chip.dataset.chipValue);
+        }
+        const active = !isHidden && select.value === chip.dataset.chipValue;
         chip.setAttribute('aria-pressed', String(active));
         chip.classList.toggle('border-blue-600', active);
         chip.classList.toggle('bg-blue-50', active);
@@ -314,6 +305,41 @@
         chip.classList.toggle('bg-white', !active);
         chip.classList.toggle('text-gray-700', !active);
       });
+      const otherSelect = group.querySelector('[data-chip-other]');
+      if (otherSelect) {
+        const extraOptions = Array.from(select.options).filter(option =>
+          !option.disabled && !option.hidden && !visibleChipValues.has(option.value)
+        );
+        const signature = extraOptions.map(option => `${option.value}\0${option.textContent}`).join('\n');
+        if (otherSelect.dataset.optionsSignature !== signature) {
+          otherSelect.dataset.optionsSignature = signature;
+          otherSelect.replaceChildren();
+          const placeholder = document.createElement('option');
+          placeholder.value = '';
+          placeholder.textContent = '其他';
+          otherSelect.append(placeholder);
+          for (const option of extraOptions) {
+            const item = document.createElement('option');
+            item.value = option.value;
+            item.textContent = option.textContent;
+            otherSelect.append(item);
+          }
+        }
+        const hasExtra = extraOptions.length > 0;
+        otherSelect.hidden = !hasExtra;
+        otherSelect.classList.toggle('hidden', !hasExtra);
+        const selectedInOther = hasExtra && extraOptions.some(option => option.value === select.value);
+        otherSelect.value = selectedInOther ? select.value : '';
+        otherSelect.classList.toggle('border-blue-600', selectedInOther);
+        otherSelect.classList.toggle('bg-blue-50', selectedInOther);
+        otherSelect.classList.toggle('text-blue-700', selectedInOther);
+        otherSelect.classList.toggle('font-medium', selectedInOther);
+        otherSelect.classList.toggle('border-gray-200', !selectedInOther);
+        otherSelect.classList.toggle('bg-white', !selectedInOther);
+        otherSelect.classList.toggle('text-gray-700', !selectedInOther);
+        if (hasExtra) visibleCount++;
+      }
+      group.hidden = visibleCount === 0;
       group.classList.toggle('hidden', visibleCount === 0);
     });
   };
@@ -329,6 +355,16 @@
       select.value = value;
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
+    const otherSelect = group.querySelector('[data-chip-other]');
+    if (otherSelect) {
+      otherSelect.addEventListener('change', () => {
+        if (root.dataset.submitting === 'true' || !otherSelect.value) return;
+        const option = Array.from(select.options).find(opt => opt.value === otherSelect.value && !opt.disabled && !opt.hidden);
+        if (!option) return;
+        select.value = otherSelect.value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    }
   });
   const updateAvailable = () => {
     const family = form.dataset.quickForm;
@@ -364,6 +400,7 @@
     root.querySelectorAll('[data-quick-fields]').forEach(fieldset => {
       const active = fieldset.dataset.quickFields === family;
       fieldset.disabled = !active;
+      fieldset.hidden = !active;
       fieldset.classList.toggle('hidden', !active);
     });
     const amount = document.getElementById('quick-transfer-amount');
@@ -506,7 +543,10 @@
     const query = (aaSearch?.value || '').trim().toLowerCase();
     aaIncomeList.querySelectorAll('[data-aa-income-row]').forEach(row => {
       const text = (row.dataset.search || row.textContent || '').toLowerCase();
-      row.classList.toggle('hidden', !!query && !text.includes(query));
+      const hideRow = Boolean(query && !text.includes(query));
+      row.hidden = hideRow;
+      row.classList.toggle('hidden', hideRow);
+      row.classList.toggle('flex', !hideRow);
     });
   };
   const syncAa = () => {
@@ -514,22 +554,37 @@
     const isExpense = isBill && kind.value === 'expense';
     const isIncome = isBill && kind.value === 'income';
     const priv = !!isPrivate?.checked;
+    aaToggleWrap.hidden = !isExpense;
     aaToggleWrap.classList.toggle('hidden', !isExpense);
+    aaToggleWrap.classList.toggle('inline-flex', isExpense);
     aaToggle.disabled = !isExpense;
     if (!isExpense) aaToggle.checked = false;
     const showIncomePanel = isExpense && aaToggle.checked;
+    aaIncomePanel.hidden = !showIncomePanel;
     aaIncomePanel.classList.toggle('hidden', !showIncomePanel);
     const rows = aaIncomeList.querySelectorAll('[data-aa-income-row]');
     const hasRows = rows.length > 0;
-    aaIncomeList.classList.toggle('hidden', priv || !hasRows);
-    if (aaIncomeEmpty) aaIncomeEmpty.classList.toggle('hidden', priv || hasRows);
-    if (aaPrivateHint) aaPrivateHint.classList.toggle('hidden', !priv);
-    if (aaSearch) aaSearch.classList.toggle('hidden', priv || !hasRows);
+    const hideList = Boolean(priv || !hasRows);
+    aaIncomeList.hidden = hideList;
+    aaIncomeList.classList.toggle('hidden', hideList);
+    if (aaIncomeEmpty) {
+      aaIncomeEmpty.hidden = Boolean(priv || hasRows);
+      aaIncomeEmpty.classList.toggle('hidden', Boolean(priv || hasRows));
+    }
+    if (aaPrivateHint) {
+      aaPrivateHint.hidden = !priv;
+      aaPrivateHint.classList.toggle('hidden', !priv);
+    }
+    if (aaSearch) {
+      aaSearch.hidden = hideList;
+      aaSearch.classList.toggle('hidden', hideList);
+    }
     aaIncomeList.querySelectorAll('input[name="aa_income_ids"]').forEach(box => {
       box.disabled = !showIncomePanel || priv;
       if (!showIncomePanel || priv) box.checked = false;
     });
-    const showExpenseSelect = isIncome && !priv && aaExpenseSelect.options.length > 1;
+    const showExpenseSelect = Boolean(isIncome && !priv && aaExpenseSelect.options.length > 1);
+    aaExpenseWrap.hidden = !showExpenseSelect;
     aaExpenseWrap.classList.toggle('hidden', !showExpenseSelect);
     aaExpenseSelect.disabled = !showExpenseSelect;
     if (!showExpenseSelect) aaExpenseSelect.value = '';

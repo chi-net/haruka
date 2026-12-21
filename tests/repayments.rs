@@ -2521,6 +2521,7 @@ async fn quick_entry_ranks_frequent_picks_adds_date_lock_and_removes_batch_ui() 
         html.contains("data-quick-chips-for=\"quick-bill-category\""),
         "{html}"
     );
+    assert!(html.contains("data-chip-other"), "{html}");
     assert!(html.contains("id=\"quick-time-lock\""), "{html}");
     assert!(html.contains("锁定日期"), "{html}");
     assert!(!html.contains("加入批量列表"), "{html}");
@@ -2769,16 +2770,14 @@ async fn aa_expense_offsets_multiple_linked_incomes_across_stats_and_preserves_b
         bills_page.contains(&format!("id=\"bill-{inc1}\"")),
         "{bills_page}"
     );
-    assert!(bills_page.contains("挂钩母账单："), "{bills_page}");
-    assert!(bills_page.contains("子账单："), "{bills_page}");
     assert!(
-        bills_page.contains(&format!("href=\"#bill-{dinner_id}\"")),
+        bills_page.contains(&format!(
+            "href=\"#bill-{dinner_id}\" hx-boost=\"false\" title=\"团队聚餐 -CNY 300.00\""
+        )),
         "{bills_page}"
     );
-    assert!(
-        bills_page.contains(&format!("href=\"#bill-{inc1}\"")),
-        "{bills_page}"
-    );
+    assert!(bills_page.contains(">母账单</a>"), "{bills_page}");
+    assert!(bills_page.contains(">子账单(3)</a>"), "{bills_page}");
     assert!(
         bills_page.contains(&format!("aa_group={dinner_id}")),
         "{bills_page}"

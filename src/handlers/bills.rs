@@ -67,6 +67,7 @@ pub(crate) struct LedgerRow {
     pub(crate) aa_of_bill_id: Option<i64>,
     pub(crate) aa_parent: Option<AaLinkView>,
     pub(crate) aa_children: Vec<AaLinkView>,
+    pub(crate) aa_children_summary: String,
     pub(crate) aa_group_url: String,
 }
 
@@ -1052,6 +1053,7 @@ async fn ledger_rows(
             aa_of_bill_id: bill.aa_of_bill_id,
             aa_parent: None,
             aa_children: Vec::new(),
+            aa_children_summary: String::new(),
             aa_group_url: String::new(),
         });
     }
@@ -1094,6 +1096,11 @@ async fn ledger_rows(
         }
         if row.is_aa {
             if let Some(children) = aa_children_map.get(&row.bill_id) {
+                row.aa_children_summary = children
+                    .iter()
+                    .map(|(_, _, label)| label.as_str())
+                    .collect::<Vec<_>>()
+                    .join("；");
                 row.aa_children = children
                     .iter()
                     .map(|(_, child_id, label)| AaLinkView {
@@ -1179,6 +1186,7 @@ async fn ledger_rows(
             aa_of_bill_id: None,
             aa_parent: None,
             aa_children: Vec::new(),
+            aa_children_summary: String::new(),
             aa_group_url: String::new(),
         });
     }
@@ -1241,6 +1249,7 @@ async fn ledger_rows(
             aa_of_bill_id: None,
             aa_parent: None,
             aa_children: Vec::new(),
+            aa_children_summary: String::new(),
             aa_group_url: String::new(),
         });
     }
@@ -1286,6 +1295,7 @@ async fn ledger_rows(
             aa_of_bill_id: None,
             aa_parent: None,
             aa_children: Vec::new(),
+            aa_children_summary: String::new(),
             aa_group_url: String::new(),
         });
     }
