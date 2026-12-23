@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% block title %}账单详情 - Haruka{% endblock %}
+{% block content %}
+<div {% if is_private %}data-privacy-sensitive{% endif %} hx-history="false" class="max-w-3xl mx-auto space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex items-center gap-3">
+      <a href="{{ back_url }}" class="text-sm text-gray-500 hover:text-blue-600">← {{ back_label }}</a>
+      <h1 class="text-xl font-bold">账单详情</h1>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      {% if !edit_url.is_empty() %}
+      <a href="{{ edit_url }}" class="border border-gray-300 text-gray-700 text-sm px-3 py-1.5 rounded hover:bg-gray-50">编辑</a>
+      {% endif %}
+      {% if !refund_url.is_empty() %}
+      <a href="{{ refund_url }}" class="border border-gray-300 text-gray-700 text-sm px-3 py-1.5 rounded hover:bg-gray-50">退款</a>
+      {% endif %}
+      {% if !share_url.is_empty() %}
+      <a href="{{ share_url }}" class="border border-gray-300 text-gray-700 text-sm px-3 py-1.5 rounded hover:bg-gray-50">分享</a>
+      {% endif %}
+      {% if !aa_new_url.is_empty() %}
+      <a href="{{ aa_new_url }}" class="border border-blue-300 bg-blue-50 text-blue-700 text-sm px-3 py-1.5 rounded hover:bg-blue-100">AA 结算</a>
+      {% endif %}
+      {% if !delete_action.is_empty() %}
+      <form method="post" action="{{ delete_action }}" hx-confirm="{{ delete_confirm }}">
+        <input type="hidden" name="redirect_to" value="{{ back_url }}">
+        <button type="submit" class="border border-red-300 text-red-600 text-sm px-3 py-1.5 rounded hover:bg-red-50">删除</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+
+  <section class="bg-white rounded-lg border border-gray-200 p-5 space-y-4">
+    <div class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-gray-100">
+      <div class="space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex items-center rounded bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-700">{{ record_type }}</span>
+          {% if is_private %}<span class="inline-flex items-center rounded bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-800">隐私账单</span>{% endif %}
+          {% if is_food %}<span class="inline-flex items-center rounded bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700">食品类</span>{% endif %}
+        </div>
+        <div class="text-sm text-gray-500">
+          <time data-utc-time="{{ happened_at }}">{{ happened_at }}</time>
+        </div>
+      </div>
+      <div class="text-right font-mono">
+        {% if !aa_net_amount.is_empty() %}
+        <div class="text-2xl font-bold {{ money_class }}">{{ aa_net_amount }}</div>
+        <div class="text-xs text-gray-400">原支出 <span class="line-through">{{ amount }}</span> · AA 抵消后自付</div>
+        {% else %}
+        <div class="text-2xl font-bold {{ money_class }}">{{ amount }}</div>
+        {% endif %}
+        {% if !refund_summary.is_empty() %}
+        <div class="text-xs text-amber-700 mt-0.5">{{ refund_summary }}</div>
+        {% endif %}
+      </div>
+    </div>
+
+    <dl class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+      <div class="rounded-lg bg-gray-50 border border-gray-100 px-3.5 py-2.5">
+        <dt class="text-xs text-gray-500">账户</dt>
+        <dd class="mt-0.5 font-medium">
+          {% if account_id > 0 %}
+          <a href="/accounts/{{ account_id }}" class="text-blue-600 hover:underline">{{ account_name }}</a>
+          {% else %}
+          {{ account_name }}
+          {% endif %}
+        </dd>
+      </div>
+      <div class="rounded-lg bg-gray-50 border border-gray-100 px-3.5 py-2.5">
+        <dt class="text-xs text-gray-500">分类</dt>
+        <dd class="mt-0.5 font-medium">{{ category }}</dd>
+      </div>
+    </dl>
+
+    <div class="space-y-1.5">
+      <div class="text-xs font-medium text-gray-500">备注</div>
+      {% if !note.is_empty() %}
+      <div class="rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-3 text-sm text-gray-700 whitespace-pre-wrap break-words leading-relaxed">{{ note }}</div>
+      {% else %}
+      <p class="text-sm text-gray-400">无备注</p>
+      {% endif %}
+    </div>
+  </section>
+
+  {% if !aa_splits.is_empty() %}
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-2.5">
+    <h2 class="text-sm font-semibold">关联 AA 结算单</h2>
+    <ul class="divide-y divide-gray-100 text-sm">
+      {% for split in aa_splits %}
+      <li class="py-2 flex items-center justify-between gap-3">
+        <span class="font-medium">{{ split.title }}</span>
+        <a href="/aa/{{ split.id }}" class="text-xs text-blue-600 hover:underline whitespace-nowrap">查看 AA 结算单 →</a>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% match aa_parent %}
+  {% when Some with (parent) %}
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-2">
+    <div class="flex items-center justify-between gap-2">
+      <h2 class="text-sm font-semibold">挂钩 AA 母账单</h2>
+      {% if !aa_group_url.is_empty() %}
+      <a href="{{ aa_group_url }}" class="text-xs text-blue-600 hover:underline">查看同组账单 →</a>
+      {% endif %}
+    </div>
+    <a href="/bills/{{ parent.id }}" class="flex items-start justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-sm hover:border-blue-300">
+      <div class="min-w-0">
+        <div class="font-medium">{{ parent.title }}</div>
+        <div class="text-xs text-gray-500 mt-0.5"><time data-utc-time="{{ parent.happened_at }}">{{ parent.happened_at }}</time> · {{ parent.account_name }}</div>
+      </div>
+      <span class="font-mono font-semibold whitespace-nowrap {{ parent.money_class }}">{{ parent.amount }}</span>
+    </a>
+  </section>
+  {% when None %}
+  {% endmatch %}
+
+  {% if !aa_children.is_empty() %}
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-2.5">
+    <div class="flex items-center justify-between gap-2">
+      <h2 class="text-sm font-semibold">关联 AA 收款（{{ aa_children.len() }} 笔）</h2>
+      {% if !aa_group_url.is_empty() %}
+      <a href="{{ aa_group_url }}" class="text-xs text-blue-600 hover:underline">在账单列表查看同组 →</a>
+      {% endif %}
+    </div>
+    <ul class="divide-y divide-gray-100 text-sm">
+      {% for child in aa_children %}
+      <li class="py-2 flex items-start justify-between gap-3">
+        <a href="/bills/{{ child.id }}" class="min-w-0 flex-1 hover:text-blue-600">
+          <div class="font-medium break-words">{{ child.title }}</div>
+          <div class="text-xs text-gray-500 mt-0.5"><time data-utc-time="{{ child.happened_at }}">{{ child.happened_at }}</time> · {{ child.account_name }}</div>
+        </a>
+        <span class="font-mono font-semibold whitespace-nowrap {{ child.money_class }}">{{ child.amount }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% match refund_parent %}
+  {% when Some with (parent) %}
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-2">
+    <h2 class="text-sm font-semibold">原支出账单</h2>
+    <a href="/bills/{{ parent.id }}" class="flex items-start justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-sm hover:border-blue-300">
+      <div class="min-w-0">
+        <div class="font-medium break-words">{{ parent.title }}</div>
+        <div class="text-xs text-gray-500 mt-0.5"><time data-utc-time="{{ parent.happened_at }}">{{ parent.happened_at }}</time> · {{ parent.account_name }}</div>
+      </div>
+      <span class="font-mono font-semibold whitespace-nowrap {{ parent.money_class }}">{{ parent.amount }}</span>
+    </a>
+  </section>
+  {% when None %}
+  {% endmatch %}
+
+  {% if !refund_children.is_empty() %}
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-2.5">
+    <h2 class="text-sm font-semibold">关联退款记录（{{ refund_children.len() }} 笔）</h2>
+    <ul class="divide-y divide-gray-100 text-sm">
+      {% for child in refund_children %}
+      <li class="py-2 flex items-start justify-between gap-3">
+        <a href="/bills/{{ child.id }}" class="min-w-0 flex-1 hover:text-blue-600">
+          <div class="font-medium break-words">{{ child.title }}</div>
+          <div class="text-xs text-gray-500 mt-0.5"><time data-utc-time="{{ child.happened_at }}">{{ child.happened_at }}</time> · {{ child.account_name }}</div>
+        </a>
+        <span class="font-mono font-semibold whitespace-nowrap {{ child.money_class }}">{{ child.amount }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% if !installment_url.is_empty() %}
+  <section class="bg-white rounded-lg border border-gray-200 p-4 flex items-center justify-between gap-3 text-sm">
+    <span class="font-medium">关联分期计划</span>
+    <a href="{{ installment_url }}" class="text-blue-600 hover:underline">查看分期详情 →</a>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

@@ -130,6 +130,8 @@ pub struct ClaimForm {
     #[serde(default)]
     password: String,
     #[serde(default)]
+    payment_method: String,
+    #[serde(default)]
     claim_note: String,
 }
 
@@ -326,8 +328,15 @@ pub async fn claim(
         }
     }
 
-    let claim_note_plain = form.claim_note.trim();
-    let claim_note_truncated: String = claim_note_plain.chars().take(200).collect();
+    let pm_name = form.payment_method.trim();
+    let raw_note = form.claim_note.trim();
+    let combined_note = match (pm_name.is_empty(), raw_note.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!("支付方式：{pm_name}"),
+        (true, false) => raw_note.to_string(),
+        (false, false) => format!("支付方式：{pm_name} · {raw_note}"),
+    };
+    let claim_note_truncated: String = combined_note.chars().take(200).collect();
     let token_key = aa_share_key(token_bytes.as_slice(), "", &split.share_salt);
 
     let final_status = if participant.status == "unpaid" {

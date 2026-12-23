@@ -79,6 +79,7 @@ pub struct AccountBalanceResponse {
 }
 
 struct AccountLedgerRow {
+    bill_id: i64,
     happened_at: String,
     record_type: String,
     subject: String,
@@ -1104,6 +1105,7 @@ pub async fn detail(
         records.push((
             item.happened_at,
             AccountLedgerRow {
+                bill_id: if item.is_private { 0 } else { item.id },
                 happened_at: item.happened_at.format("%Y-%m-%dT%H:%M").to_string(),
                 record_type: if item.refund_of_bill_id.is_some() {
                     "退款".into()
@@ -1193,6 +1195,7 @@ pub async fn detail(
         records.push((
             item.happened_at,
             AccountLedgerRow {
+                bill_id: 0,
                 happened_at: item.happened_at.format("%Y-%m-%dT%H:%M").to_string(),
                 record_type: if incoming {
                     "转入".into()
@@ -1227,6 +1230,7 @@ pub async fn detail(
         records.push((
             item.happened_at,
             AccountLedgerRow {
+                bill_id: 0,
                 happened_at: item.happened_at.format("%Y-%m-%dT%H:%M").to_string(),
                 record_type: match item.kind.as_str() {
                     "lend" => "借出",
@@ -1267,6 +1271,7 @@ pub async fn detail(
         records.push((
             item.happened_at,
             AccountLedgerRow {
+                bill_id: 0,
                 happened_at: item.happened_at.format("%Y-%m-%dT%H:%M").to_string(),
                 record_type: "余额调整".into(),
                 subject: "强制设置余额".into(),

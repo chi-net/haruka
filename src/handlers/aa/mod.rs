@@ -5,8 +5,8 @@ pub mod public;
 use askama::Template;
 use axum::{
     extract::{Extension, Path, Query, State},
-    http::StatusCode,
-    response::{Html, Redirect},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
+    response::{Html, IntoResponse, Redirect, Response},
     Form, Json,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -2102,6 +2102,74 @@ pub async fn detail(
     .render()
     .map_err(err500)?;
     Ok(Html(html))
+}
+
+#[derive(Default, Deserialize)]
+pub struct ShareQrQuery {
+    #[serde(default)]
+    origin: String,
+}
+
+fn resolve_share_origin(headers: &HeaderMap, requested: &str) -> String {
+    let trimmed = requested.trim().trim_end_matches('/');
+    let valid_requested = (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        && trimmed.len() <= 120
+        && trimmed.split_once("://").is_some_and(|(_, rest)| {
+            !rest.is_empty() && !rest.contains(['/', '?', '#', ' ', '\t', '\r', '\n'])
+        });
+    if valid_requested {
+        return trimmed.to_string();
+    }
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| matches!(*s, "http" | "https"))
+        .unwrap_or("http");
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains(['/', '?', '#', ' ']))
+        .unwrap_or("localhost:3000");
+    format!("{proto}://{host}")
+}
+
+pub async fn share_qr_svg(
+    State(state): State<AppState>,
+    Extension(SessionDek(dek)): Extension<SessionDek>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Query(query): Query<ShareQrQuery>,
+) -> HandlerResult<Response> {
+    let split = aa_split::Entity::find_by_id(id)
+        .one(&state.db)
+        .await
+        .map_err(err500)?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "AA 结算单不存在".into()))?;
+    if !split.share_enabled || split.token.is_empty() {
+        return Err((StatusCode::NOT_FOUND, "该 AA 结算单未开启公开链接".into()));
+    }
+    let token = crypto::decrypt_string(&dek, &split.token);
+    if token.is_empty() {
+        return Err(err500("公开链接令牌无效"));
+    }
+    let origin = resolve_share_origin(&headers, &query.origin);
+    let url = format!("{origin}/aa/s/{token}");
+    let svg = crate::qr::render_svg(&url).map_err(err500)?;
+    let mut response = svg.into_response();
+    let res_headers = response.headers_mut();
+    res_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+    );
+    res_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res_headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    Ok(response)
 }
 
 pub async fn revoke_share(

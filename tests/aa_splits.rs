@@ -429,21 +429,43 @@ async fn aa_payment_methods_and_open_split_claim_and_confirm_flow() {
     assert!(pub_html.contains("CNY 101.00"));
     assert!(pub_html.contains("data:image/png;base64,"));
     assert!(pub_html.contains("FPS ID: 88990011"));
+    // 多支付方式时显示选择按钮且默认折叠面板，不全部平铺；三步分页容器存在
+    assert!(pub_html.contains("data-step=\"1\""));
+    assert!(pub_html.contains("data-step=\"2\""));
+    assert!(pub_html.contains("data-step=\"3\""));
+    assert!(pub_html.contains("data-pick-pm=\"0\""));
+    assert!(pub_html.contains("data-pm-panel=\"0\" hidden"));
 
-    // 张三点「我已付款」—— 绝不能自动改变余额或写入账单！
+    // AA 详情页二维码端点返回本地离线 SVG 且禁止缓存
+    let qr_svg_res = app
+        .get(&format!(
+            "/aa/{split_id}/qr.svg?origin=https://haruka.example.com"
+        ))
+        .await;
+    assert_eq!(qr_svg_res.status(), StatusCode::OK);
+    assert_eq!(
+        qr_svg_res.headers()[header::CONTENT_TYPE],
+        "image/svg+xml; charset=utf-8"
+    );
+    assert_eq!(qr_svg_res.headers()[header::CACHE_CONTROL], "no-store");
+    let qr_svg = qr_svg_res.text().await.unwrap();
+    assert!(qr_svg.starts_with("<svg ") && qr_svg.contains("fill=\"#000000\""));
+
+    // 张三点「我已付款」（带所选支付方式）—— 绝不能自动改变余额或写入账单！
     let claim_res = app
         .post_public(
             &format!("{share_path}/claim"),
             &[
                 ("participant_key", "p2".into()),
-                ("claim_note", "微信已转 101".into()),
+                ("payment_method", "微信".into()),
+                ("claim_note", "尾号 101".into()),
             ],
         )
         .await;
     assert_eq!(claim_res.status(), StatusCode::SEE_OTHER);
     assert_eq!(app.balance(wechat).await, "CNY 1000.00");
 
-    // 账主详情页看到张三「待核实」及解密后的备注
+    // 账主详情页看到张三「待核实」及解密后的支付方式和备注
     let detail_after_claim = app
         .get(&format!("/aa/{split_id}"))
         .await
@@ -451,7 +473,7 @@ async fn aa_payment_methods_and_open_split_claim_and_confirm_flow() {
         .await
         .unwrap();
     assert!(detail_after_claim.contains("对方已标记付款 · 待核实"));
-    assert!(detail_after_claim.contains("微信已转 101"));
+    assert!(detail_after_claim.contains("支付方式：微信 · 尾号 101"));
 
     // 5. 账主确认张三实收 CNY 101.00 入微信账户（默认按比例拆分挂钩火锅 80 + 打车 21）
     let confirm_res = app
@@ -487,10 +509,33 @@ async fn aa_payment_methods_and_open_split_claim_and_confirm_flow() {
         1
     );
 
-    // 账单页火锅自付额从 240 抵消为 160，打车从 42 抵消为 21
+    // 账单页火锅自付额从 240 抵消为 160，打车从 42 抵消为 21；备注具备两行省略与详情入口
     let bills_html = app.get("/bills").await.text().await.unwrap();
     assert!(bills_html.contains("-CNY 160.00"), "{bills_html}");
     assert!(bills_html.contains("-CNY 21.00"), "{bills_html}");
+    assert!(bills_html.contains("data-note-cell"));
+    assert!(bills_html.contains(&format!("/bills/{hotpot_id}")));
+
+    // 账单详情页展示完整备注、AA 抵消自付、关联 AA 结算单与关联 AA 收款
+    let bill_detail_html = app
+        .get(&format!("/bills/{hotpot_id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(bill_detail_html.contains("周五火锅"), "{bill_detail_html}");
+    assert!(
+        bill_detail_html.contains("-CNY 160.00"),
+        "{bill_detail_html}"
+    );
+    assert!(
+        bill_detail_html.contains(&format!("/aa/{split_id}")),
+        "{bill_detail_html}"
+    );
+    assert!(
+        bill_detail_html.contains("AA收款 · 张三"),
+        "{bill_detail_html}"
+    );
 
     // 跨账户 AA 冲抵：招行卡支出 240 + 42 = 282，张三转入微信 101，招行卡详情页累计支出应冲抵为 181.00
     let bank_html = app

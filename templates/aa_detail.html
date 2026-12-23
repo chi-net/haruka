@@ -26,10 +26,10 @@
   </div>
 </div>
 
-<!-- 公开收款链接区 -->
+<!-- 公开收款链接与二维码 -->
 <section class="bg-white rounded-lg border border-gray-200 p-4 mb-4">
-  <div class="flex flex-wrap items-center justify-between gap-3">
-    <div class="space-y-1 min-w-0">
+  <div class="flex flex-wrap items-center justify-between gap-4">
+    <div class="flex-1 space-y-1.5 min-w-0">
       <div class="text-sm font-semibold">
         公开收款链接
         {% if share_enabled %}
@@ -40,24 +40,48 @@
       <div class="flex flex-wrap items-center gap-2">
         <code id="aa-share-url" data-share-path="{{ share_path }}" class="rounded bg-gray-50 border border-gray-200 px-2 py-1 text-xs font-mono break-all">{{ share_path }}</code>
         <button type="button" id="aa-copy-share-url" class="text-xs text-blue-600 hover:underline">复制链接</button>
+        <button type="button" id="aa-open-qr-modal" class="text-xs text-blue-600 hover:underline">放大二维码</button>
         <a href="{{ share_path }}" target="_blank" rel="noopener" hx-boost="false" class="text-xs text-gray-600 hover:underline">预览</a>
       </div>
       <p class="text-xs text-gray-500">
         {% if share_expired %}<span class="text-red-600">链接已过期，可在编辑页延长有效期。</span>
-        {% else if !expires_at.is_empty() %}有效期至 <time data-utc-time="{{ expires_at }}">{{ expires_at }}</time>
-        {% else %}长期有效（可随时撤销）{% endif %}
+        {% else if !expires_at.is_empty() %}有效期至 <time data-utc-time="{{ expires_at }}">{{ expires_at }}</time> · 朋友可直接扫码进入收款页
+        {% else %}长期有效（可随时撤销）· 朋友可直接扫码进入收款页{% endif %}
       </p>
+      <div class="pt-1">
+        <form method="post" action="/aa/{{ id }}/revoke-share" class="inline" hx-confirm="确认撤销该 AA 结算单的公开收款链接？撤销后原链接将立即失效。">
+          <button type="submit" class="border border-red-300 text-red-600 text-xs px-2.5 py-1 rounded hover:bg-gray-50">撤销链接</button>
+        </form>
+      </div>
       {% else %}
       <p class="text-xs text-gray-500">未开启公开链接。可在「编辑单据」中勾选开启。</p>
       {% endif %}
     </div>
-    {% if share_enabled %}
-    <form method="post" action="/aa/{{ id }}/revoke-share" hx-confirm="确认撤销该 AA 结算单的公开收款链接？撤销后原链接将立即失效。">
-      <button type="submit" class="border border-red-300 text-red-600 text-xs px-3 py-1.5 rounded hover:bg-gray-50">撤销链接</button>
-    </form>
+    {% if share_enabled && !share_path.is_empty() %}
+    <button type="button" id="aa-qr-thumb-btn" title="点击放大二维码给朋友扫码" class="shrink-0 rounded-lg border border-gray-200 bg-white p-1.5 hover:border-blue-400 transition-colors">
+      <img id="aa-share-qr" src="/aa/{{ id }}/qr.svg" data-qr-base="/aa/{{ id }}/qr.svg" alt="AA 收款页二维码" class="h-28 w-28 block">
+    </button>
     {% endif %}
   </div>
 </section>
+
+{% if share_enabled && !share_path.is_empty() %}
+<dialog id="aa-qr-dialog" class="m-auto rounded-xl border border-gray-200 bg-white p-5 text-center shadow-xl backdrop:bg-black/60 max-w-sm w-[calc(100vw-2rem)]">
+  <div class="space-y-3">
+    <div>
+      <p class="text-xs text-gray-500">AA 结算扫码页</p>
+      <h3 class="text-base font-bold mt-0.5">{{ title }}</h3>
+      <p class="text-xs text-gray-500 mt-0.5">{% if require_password %}扫码后输入个人密码查看应付{% else %}微信/相机扫码，选自己的名字即可付款{% endif %}</p>
+    </div>
+    <div class="flex justify-center">
+      <div class="rounded-xl border border-gray-200 bg-white p-2">
+        <img id="aa-share-qr-large" src="/aa/{{ id }}/qr.svg" alt="AA 收款页大图二维码" class="h-64 w-64 block">
+      </div>
+    </div>
+    <button type="button" id="aa-close-qr-modal" class="w-full rounded-lg border border-gray-300 py-1.5 text-sm text-gray-700 hover:bg-gray-50">关闭</button>
+  </div>
+</dialog>
+{% endif %}
 
 <!-- 参与人与确认入账 -->
 <section class="space-y-3 mb-5">
@@ -233,6 +257,20 @@
   const shareEl = document.getElementById('aa-share-url');
   const fullUrl = shareEl ? `${window.location.origin}${shareEl.dataset.sharePath}` : '';
   if (shareEl && fullUrl) shareEl.textContent = fullUrl;
+
+  const qrThumb = document.getElementById('aa-share-qr');
+  const qrLarge = document.getElementById('aa-share-qr-large');
+  if (qrThumb && qrThumb.dataset.qrBase) {
+    const qrSrc = `${qrThumb.dataset.qrBase}?origin=${encodeURIComponent(window.location.origin)}`;
+    qrThumb.src = qrSrc;
+    if (qrLarge) qrLarge.src = qrSrc;
+  }
+  const qrDialog = document.getElementById('aa-qr-dialog');
+  const openQr = () => { if (qrDialog && typeof qrDialog.showModal === 'function') qrDialog.showModal(); };
+  document.getElementById('aa-open-qr-modal')?.addEventListener('click', openQr);
+  document.getElementById('aa-qr-thumb-btn')?.addEventListener('click', openQr);
+  document.getElementById('aa-close-qr-modal')?.addEventListener('click', () => qrDialog?.close());
+  qrDialog?.addEventListener('click', (e) => { if (e.target === qrDialog) qrDialog.close(); });
 
   const copyText = async (text, btn) => {
     const prev = btn.textContent;

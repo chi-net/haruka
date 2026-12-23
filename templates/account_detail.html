@@ -108,7 +108,25 @@
     <thead class="bg-gray-50 text-gray-500"><tr><th class="text-left px-4 py-2 font-medium">时间</th><th class="text-left px-4 py-2 font-medium">类型</th><th class="text-left px-4 py-2 font-medium">分类 / 对方</th><th class="text-left px-4 py-2 font-medium">备注</th><th class="text-right px-4 py-2 font-medium">金额</th><th class="px-4 py-2"></th></tr></thead>
     <tbody class="divide-y divide-gray-100">
       {% for record in records %}
-      <tr><td class="px-4 py-2 text-gray-500 whitespace-nowrap"><time data-utc-time="{{ record.happened_at }}">{{ record.happened_at }}</time></td><td class="px-4 py-2 whitespace-nowrap">{{ record.record_type }}</td><td class="px-4 py-2">{{ record.subject }}</td><td class="px-4 py-2 text-gray-500">{{ record.note }}</td><td class="px-4 py-2 text-right font-mono whitespace-nowrap {{ record.money_class }}">{{ record.amount }}</td><td class="px-4 py-2 text-right whitespace-nowrap">{% if !record.detail_url.is_empty() %}<a href="{{ record.detail_url }}" class="text-blue-600 hover:underline">{% if record.detail_url.starts_with("/debt-requests") %}借还请求与证明{% else %}查看分期{% endif %}</a>{% endif %}</td></tr>
+      <tr>
+        <td class="px-4 py-2 text-gray-500 whitespace-nowrap"><time data-utc-time="{{ record.happened_at }}">{{ record.happened_at }}</time></td>
+        <td class="px-4 py-2 whitespace-nowrap">{{ record.record_type }}</td>
+        <td class="px-4 py-2">{{ record.subject }}</td>
+        <td class="px-4 py-2 text-gray-500">
+          <div class="min-w-48 max-w-sm flex items-end gap-1.5" data-note-cell>
+            <div class="flex-1 min-w-0 line-clamp-2 break-words" data-note-text>{{ record.note }}</div>
+            {% if record.bill_id > 0 %}
+            <a href="/bills/{{ record.bill_id }}" data-note-more hidden class="shrink-0 whitespace-nowrap text-xs text-blue-600 hover:underline">更多</a>
+            {% else if !record.detail_url.is_empty() %}
+            <a href="{{ record.detail_url }}" data-note-more hidden class="shrink-0 whitespace-nowrap text-xs text-blue-600 hover:underline">更多</a>
+            {% else if !record.note.is_empty() %}
+            <button type="button" data-note-more data-note-modal-open data-note-time="{{ record.happened_at }}" data-note-type="{{ record.record_type }}" data-note-account="{{ name }}" data-note-subject="{{ record.subject }}" data-note-amount="{{ record.amount }}" data-note-full="{{ record.note }}" hidden class="shrink-0 whitespace-nowrap text-xs text-blue-600 hover:underline">更多</button>
+            {% endif %}
+          </div>
+        </td>
+        <td class="px-4 py-2 text-right font-mono whitespace-nowrap {{ record.money_class }}">{{ record.amount }}</td>
+        <td class="px-4 py-2 text-right whitespace-nowrap">{% if !record.detail_url.is_empty() %}<a href="{{ record.detail_url }}" class="text-blue-600 hover:underline">{% if record.detail_url.starts_with("/debt-requests") %}借还请求与证明{% else %}查看分期{% endif %}</a>{% endif %}</td>
+      </tr>
       {% endfor %}
     </tbody>
   </table>

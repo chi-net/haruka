@@ -14,6 +14,7 @@ mod investment_funds;
 mod market_data;
 mod password_attempts;
 mod privacy;
+mod qr;
 mod site_footer;
 mod sms_templates;
 mod version;
@@ -536,6 +537,7 @@ async fn main() {
             get(handlers::aa::payment_methods::qr_image),
         )
         .route("/aa/{id}", get(handlers::aa::detail))
+        .route("/aa/{id}/qr.svg", get(handlers::aa::share_qr_svg))
         .route(
             "/aa/{id}/edit",
             get(handlers::aa::edit_form).post(handlers::aa::update),
@@ -547,6 +549,7 @@ async fn main() {
         )
         .route("/aa/{id}/revoke-share", post(handlers::aa::revoke_share))
         .route("/aa/{id}/delete", post(handlers::aa::delete_split))
+        .route("/bills/{id}", get(handlers::bills::detail))
         .route(
             "/bills/{id}/refund",
             get(handlers::refunds::new_form).post(handlers::refunds::create),

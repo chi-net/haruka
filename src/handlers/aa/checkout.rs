@@ -22,8 +22,8 @@ use crate::{
 use super::{
     bad_request, build_public_snapshots, checkbox_enabled, compute_split, err500,
     format_source_bill_ids, generate_access_code, load_importable_expenses, parse_expires_at,
-    payment_methods, selected_public_payment_methods, token_hash, AaItemPayload,
-    AaParticipantPayload, AaSplitPayload, EditorPaymentMethodOption, TIME_FMT,
+    payment_methods, selected_public_payment_methods, token_hash, AaParticipantPayload,
+    AaSplitPayload, EditorPaymentMethodOption, TIME_FMT,
 };
 
 type HandlerResult<T> = Result<T, (StatusCode, String)>;
@@ -184,27 +184,14 @@ pub async fn form(
             password: generate_access_code(),
         },
     ];
-    let all_keys: Vec<String> = default_participants.iter().map(|p| p.key.clone()).collect();
     let initial_payload = AaSplitPayload {
         title: String::new(),
-        settle_currency: default_currency.clone(),
+        settle_currency: default_currency,
         note: String::new(),
         require_password: false,
         payment_method_ids: default_pm_ids,
         participants: default_participants,
-        items: vec![AaItemPayload {
-            key: "i1".into(),
-            bill_id: None,
-            title: String::new(),
-            original_currency: default_currency,
-            original_cents: 0,
-            settled_cents: 0,
-            fx_note: String::new(),
-            adjustment_cents: 0,
-            split_mode: "equal".into(),
-            participant_keys: all_keys,
-            custom_amounts: HashMap::new(),
-        }],
+        items: Vec::new(),
         coupons: Vec::new(),
         manual_totals_enabled: false,
         manual_totals: HashMap::new(),

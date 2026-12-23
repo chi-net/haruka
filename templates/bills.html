@@ -166,7 +166,18 @@
         <div class="max-w-40 truncate" title="{{ record.subject }}">{{ record.subject }}</div>
         {% endif %}
       </td>
-      <td class="px-3 py-2 text-gray-500"><div class="min-w-52 max-w-sm break-words">{{ record.note }}</div></td>
+      <td class="px-3 py-2 text-gray-500">
+        <div class="min-w-52 max-w-sm flex items-end gap-1.5" data-note-cell>
+          <div class="flex-1 min-w-0 line-clamp-2 break-words" data-note-text>{{ record.note }}</div>
+          {% if record.bill_id > 0 %}
+          <a href="/bills/{{ record.bill_id }}" data-note-more hidden class="shrink-0 whitespace-nowrap text-xs text-blue-600 hover:underline">更多</a>
+          {% else if !record.detail_url.is_empty() %}
+          <a href="{{ record.detail_url }}" data-note-more hidden class="shrink-0 whitespace-nowrap text-xs text-blue-600 hover:underline">更多</a>
+          {% else if !record.note.is_empty() %}
+          <button type="button" data-note-more data-note-modal-open data-note-time="{{ record.happened_at }}" data-note-type="{{ record.record_type }}" data-note-account="{{ record.account_name }}" data-note-subject="{{ record.subject }}" data-note-amount="{{ record.amount }}" data-note-full="{{ record.note }}" hidden class="shrink-0 whitespace-nowrap text-xs text-blue-600 hover:underline">更多</button>
+          {% endif %}
+        </div>
+      </td>
       <td class="px-3 py-2 text-right font-mono whitespace-nowrap">
         {% if !record.aa_net_amount.is_empty() %}
         <span class="mr-1.5 text-xs text-gray-400 line-through">{{ record.amount }}</span><span class="{{ record.money_class }}">{{ record.aa_net_amount }}</span>
@@ -179,6 +190,9 @@
         <details class="relative inline-block text-left" data-row-actions>
           <summary class="inline-flex h-7 w-7 cursor-pointer list-none items-center justify-center rounded-md text-gray-400 hover:bg-gray-100 hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 [&::-webkit-details-marker]:hidden" aria-label="更多操作" title="操作">⋯</summary>
           <div data-row-actions-menu class="fixed z-50 min-w-28 rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
+            {% if record.bill_id > 0 %}
+            <a href="/bills/{{ record.bill_id }}" class="block px-3 py-1.5 text-left text-sm text-gray-700 hover:bg-gray-100">详情</a>
+            {% endif %}
             {% match record.aa_parent %}
             {% when Some with (parent) %}
             <a href="{{ parent.url }}" {% if parent.is_hash %}hx-boost="false"{% endif %} title="{{ parent.label }}" class="block px-3 py-1.5 text-left text-sm text-blue-600 hover:bg-gray-100">母账单</a>

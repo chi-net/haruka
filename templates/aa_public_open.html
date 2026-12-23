@@ -22,30 +22,45 @@
     {% endif %}
   </header>
 
-  {% if claimed_just_now %}
-  <div class="mx-5 mt-4 rounded-lg border border-green-200 bg-green-50 px-3.5 py-2.5 text-xs text-green-700">
-    已收到你的付款标记，请等待账主核实到账后确认入账。
-  </div>
-  {% endif %}
+  <!-- 三步进度栏 -->
+  <nav aria-label="付款步骤" class="px-5 py-2.5 bg-gray-50 border-b border-gray-100">
+    <div class="grid grid-cols-3 gap-2 text-xs">
+      <button type="button" data-step-nav="1" class="flex items-center justify-center gap-1 rounded-md py-1 px-2 border border-transparent text-blue-700 font-semibold transition-colors">
+        <span data-step-badge="1" class="inline-flex h-4 w-4 items-center justify-center rounded-full bg-blue-600 text-white text-[10px] font-bold">1</span>
+        <span>选人</span>
+      </button>
+      <button type="button" data-step-nav="2" class="flex items-center justify-center gap-1 rounded-md py-1 px-2 border border-transparent text-gray-400 transition-colors">
+        <span data-step-badge="2" class="inline-flex h-4 w-4 items-center justify-center rounded-full bg-gray-200 text-gray-600 text-[10px] font-bold">2</span>
+        <span>支付方式</span>
+      </button>
+      <button type="button" data-step-nav="3" class="flex items-center justify-center gap-1 rounded-md py-1 px-2 border border-transparent text-gray-400 transition-colors">
+        <span data-step-badge="3" class="inline-flex h-4 w-4 items-center justify-center rounded-full bg-gray-200 text-gray-600 text-[10px] font-bold">3</span>
+        <span>确认付款</span>
+      </button>
+    </div>
+  </nav>
 
-  <!-- 点选「我是谁」 -->
-  <section class="px-5 py-4 border-b border-gray-100 space-y-2.5">
-    <div class="text-xs font-medium text-gray-500">请选择你是谁，查看应付金额与收款方式：</div>
+  <!-- 第 1 步：选人 -->
+  <section data-step="1" class="px-5 py-4 space-y-3" {% if !selected_key.is_empty() %}hidden{% endif %}>
+    <div class="text-xs font-medium text-gray-500">第一步：请选择你是谁</div>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
       {% for p in participants %}
       {% if !p.is_self %}
-      <button type="button" data-pick-person="{{ p.key }}" class="text-left rounded-lg border px-3.5 py-2.5 transition-colors {% if p.key == selected_key %}border-blue-500 bg-blue-50{% else %}border-gray-200 hover:bg-gray-50{% endif %}">
+      <button type="button" data-pick-person="{{ p.key }}" data-person-name="{{ p.name }}" data-person-amount="{{ p.amount_due }}" data-person-status="{{ p.status }}" class="text-left rounded-lg border px-3.5 py-3 transition-colors {% if p.key == selected_key %}border-blue-500 bg-blue-50{% else %}border-gray-200 hover:border-blue-300 hover:bg-gray-50{% endif %}">
         <div class="flex items-center justify-between gap-2">
           <span class="font-semibold text-sm">{{ p.name }}</span>
           <span class="font-mono text-sm font-semibold text-blue-700">{{ p.amount_due }}</span>
         </div>
-        <div class="mt-1 text-[11px]">
+        <div class="mt-1 flex items-center justify-between text-[11px]">
           {% if p.status == "confirmed" %}
           <span class="text-green-700">已确认收款</span>
+          <span class="text-gray-400">查看明细 →</span>
           {% else if p.status == "claimed" %}
           <span class="text-amber-700">已标记付款 · 待核实</span>
+          <span class="text-gray-400">查看明细 →</span>
           {% else %}
-          <span class="text-gray-500">应付 {{ p.amount_due }} · 点击查看</span>
+          <span class="text-gray-500">待付款</span>
+          <span class="text-blue-600">去付款 →</span>
           {% endif %}
         </div>
       </button>
@@ -54,110 +69,323 @@
     </div>
     {% for p in participants %}
     {% if p.is_self %}
-    <p class="text-xs text-gray-400">本人垫付承担（{{ p.name }}）：<span class="font-mono">{{ p.amount_due }}</span></p>
+    <p class="text-xs text-gray-400 pt-1">本人垫付承担（{{ p.name }}）：<span class="font-mono">{{ p.amount_due }}</span></p>
     {% endif %}
     {% endfor %}
   </section>
 
-  <!-- 选中参与人的应付明细 -->
-  {% for p in participants %}
-  {% if !p.is_self %}
-  <section data-person-panel="{{ p.key }}" class="px-5 py-4 border-b border-gray-100 space-y-3" {% if p.key != selected_key %}hidden{% endif %}>
-    <div class="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 flex items-center justify-between gap-3">
-      <div>
-        <div class="text-xs text-blue-700">{{ p.name }} 应付金额</div>
-        <div class="text-[11px] text-gray-500 mt-0.5">
-          {% if p.status == "confirmed" %}账主已确认收到款项
-          {% else if p.status == "claimed" %}你已标记付款，等待账主核实
-          {% else if !p.discount_note.is_empty() %}{{ p.discount_note }}
-          {% else %}共参与 {{ p.items.len() }} 笔消费{% endif %}
-        </div>
-      </div>
-      <div class="font-mono text-2xl font-bold text-blue-700">{{ p.amount_due }}</div>
+  <!-- 第 2 步：核对明细与选择支付方式 -->
+  <section data-step="2" class="px-5 py-4 space-y-4" {% if selected_key.is_empty() %}hidden{% endif %}>
+    <div class="flex items-center justify-between gap-2">
+      <button type="button" id="aa-back-to-step-1" class="text-xs text-gray-500 hover:text-blue-600">← 返回选人</button>
+      <span class="text-[11px] text-gray-400">第 2 / 3 步</span>
     </div>
 
-    {% if !p.items.is_empty() %}
-    <div class="space-y-1.5">
-      <div class="text-xs font-medium text-gray-500">应付明细</div>
-      <ul class="divide-y divide-gray-100 rounded-lg border border-gray-200 px-3 text-sm">
-        {% for item in p.items %}
-        <li class="py-2 flex items-start justify-between gap-3">
-          <div class="min-w-0">
-            <div class="font-medium">{{ item.title }}</div>
-            <div class="text-xs text-gray-500 mt-0.5">
-              总额 {{ item.settled_amount }}（{{ item.split_desc }}）
-              {% if item.original_amount != item.settled_amount %} · 原价 {{ item.original_amount }}{% endif %}
-              {% if !item.fx_note.is_empty() %} · {{ item.fx_note }}{% endif %}
-              {% if !item.adjustment_text.is_empty() %} · {{ item.adjustment_text }}{% endif %}
-            </div>
+    {% if claimed_just_now %}
+    <div class="rounded-lg border border-green-200 bg-green-50 px-3.5 py-2.5 text-xs text-green-700">
+      已收到你的付款标记，请等待账主核实到账后确认入账。
+    </div>
+    {% endif %}
+
+    {% for p in participants %}
+    {% if !p.is_self %}
+    <div data-person-panel="{{ p.key }}" class="space-y-3" {% if p.key != selected_key %}hidden{% endif %}>
+      <div class="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 flex items-center justify-between gap-3">
+        <div>
+          <div class="text-xs text-blue-700">{{ p.name }} 应付金额</div>
+          <div class="text-[11px] text-gray-500 mt-0.5">
+            {% if p.status == "confirmed" %}账主已确认收到款项
+            {% else if p.status == "claimed" %}已标记付款，等待账主核实
+            {% else if !p.discount_note.is_empty() %}{{ p.discount_note }}
+            {% else %}共参与 {{ p.items.len() }} 笔消费{% endif %}
           </div>
-          <div class="font-mono font-semibold whitespace-nowrap">{{ item.share_amount }}</div>
-        </li>
-        {% endfor %}
-      </ul>
+        </div>
+        <div class="font-mono text-2xl font-bold text-blue-700">{{ p.amount_due }}</div>
+      </div>
+
+      {% if !p.items.is_empty() %}
+      <div class="space-y-1.5">
+        <div class="text-xs font-medium text-gray-500">应付明细</div>
+        <ul class="divide-y divide-gray-100 rounded-lg border border-gray-200 px-3 text-sm">
+          {% for item in p.items %}
+          <li class="py-2 flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <div class="font-medium">{{ item.title }}</div>
+              <div class="text-xs text-gray-500 mt-0.5">
+                总额 {{ item.settled_amount }}（{{ item.split_desc }}）
+                {% if item.original_amount != item.settled_amount %} · 原价 {{ item.original_amount }}{% endif %}
+                {% if !item.fx_note.is_empty() %} · {{ item.fx_note }}{% endif %}
+                {% if !item.adjustment_text.is_empty() %} · {{ item.adjustment_text }}{% endif %}
+              </div>
+            </div>
+            <div class="font-mono font-semibold whitespace-nowrap">{{ item.share_amount }}</div>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+
+      {% if p.status == "confirmed" %}
+      <div class="rounded-lg border border-green-200 bg-green-50 px-3.5 py-2.5 text-xs text-green-700">
+        本笔 AA 账主已确认收款，无需重复支付。
+      </div>
+      {% else if p.status == "claimed" && !claimed_just_now %}
+      <div class="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-700">
+        你已标记付款，请等待账主核实到账。
+      </div>
+      {% endif %}
     </div>
     {% endif %}
+    {% endfor %}
 
-    {% if p.status == "unpaid" %}
-    <form method="post" action="/aa/s/{{ token }}/claim" class="rounded-lg border border-gray-200 bg-gray-50 p-3 space-y-2.5">
-      <input type="hidden" name="participant_key" value="{{ p.key }}">
-      <div class="text-xs font-medium text-gray-700">转账完成后点下方按钮通知账主核实：</div>
-      <input name="claim_note" type="text" maxlength="200" placeholder="可选：备注支付方式或尾号，如「微信已转」" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm bg-white">
-      <button type="submit" class="w-full bg-blue-600 text-white text-sm font-medium py-2 rounded hover:bg-blue-700">我已付款（{{ p.amount_due }}）</button>
-    </form>
-    {% endif %}
-  </section>
-  {% endif %}
-  {% endfor %}
-
-  <!-- 收款方式（选中人后展示） -->
-  {% if !payment_methods.is_empty() %}
-  <section id="aa-public-payments" class="px-5 py-4 space-y-3" {% if selected_key.is_empty() %}hidden{% endif %}>
-    <div class="text-xs font-medium text-gray-500">收款方式（扫码或复制以下信息付款）</div>
-    <div class="space-y-3">
-      {% for pm in payment_methods %}
-      <div class="rounded-lg border border-gray-200 p-3.5 space-y-2">
-        <div class="flex items-center justify-between gap-2">
-          <span class="font-semibold text-sm">{{ pm.name }}</span>
+    <!-- 选择支付方式 -->
+    <div id="aa-public-payments" class="space-y-3 pt-1">
+      {% if !payment_methods.is_empty() %}
+      <div class="text-xs font-medium text-gray-500">
+        {% if payment_methods.len() > 1 %}选择一种支付方式转账：{% else %}收款方式：{% endif %}
+      </div>
+      {% if payment_methods.len() > 1 %}
+      <div class="flex flex-wrap gap-2" role="group" aria-label="选择支付方式">
+        {% for pm in payment_methods %}
+        <button type="button" data-pick-pm="{{ loop.index0 }}" data-pm-name="{{ pm.name }}" class="rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 hover:border-blue-300 hover:bg-gray-50 transition-colors">{{ pm.name }}</button>
+        {% endfor %}
+      </div>
+      <p id="aa-pm-pick-hint" class="text-xs text-gray-400">点选上方按钮展开对应的收款码或账号信息。</p>
+      {% endif %}
+      <div class="space-y-3">
+        {% for pm in payment_methods %}
+        <div data-pm-panel="{{ loop.index0 }}" {% if payment_methods.len() > 1 %}hidden{% endif %} class="rounded-lg border border-gray-200 p-3.5 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-sm">{{ pm.name }}</span>
+            {% if !pm.detail_text.is_empty() %}
+            <button type="button" data-copy-pm="{{ pm.detail_text }}" class="text-xs text-blue-600 hover:underline">复制文本</button>
+            {% endif %}
+          </div>
+          {% if !pm.qr_data_url.is_empty() %}
+          <div class="flex justify-center pt-1">
+            <img src="{{ pm.qr_data_url }}" alt="{{ pm.name }}收款码" class="max-h-64 rounded-lg border border-gray-200 bg-white">
+          </div>
+          {% endif %}
           {% if !pm.detail_text.is_empty() %}
-          <button type="button" data-copy-pm="{{ pm.detail_text }}" class="text-xs text-blue-600 hover:underline">复制文本</button>
+          <pre class="whitespace-pre-wrap break-all rounded bg-gray-50 border border-gray-100 p-2.5 text-xs text-gray-700 font-mono">{{ pm.detail_text }}</pre>
           {% endif %}
         </div>
-        {% if !pm.qr_data_url.is_empty() %}
-        <div class="flex justify-center pt-1">
-          <img src="{{ pm.qr_data_url }}" alt="{{ pm.name }}收款码" class="max-h-64 rounded-lg border border-gray-200 bg-white">
-        </div>
-        {% endif %}
-        {% if !pm.detail_text.is_empty() %}
-        <pre class="whitespace-pre-wrap break-all rounded bg-gray-50 border border-gray-100 p-2.5 text-xs text-gray-700 font-mono">{{ pm.detail_text }}</pre>
-        {% endif %}
+        {% endfor %}
       </div>
-      {% endfor %}
+      {% else %}
+      <p class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-xs text-gray-500">账主未配置在线收款码，可直接线下转账后点击下方进入确认。</p>
+      {% endif %}
+    </div>
+
+    <div id="aa-step2-actions" class="pt-1">
+      <button type="button" id="aa-to-step-3" {% if payment_methods.len() > 1 %}disabled{% endif %} class="w-full bg-blue-600 text-white text-sm font-medium py-2.5 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
+        {% if payment_methods.len() > 1 %}请先选择支付方式{% else %}已转账，下一步确认 →{% endif %}
+      </button>
     </div>
   </section>
-  {% endif %}
+
+  <!-- 第 3 步：确认已付款 -->
+  <section data-step="3" class="px-5 py-4 space-y-4" hidden>
+    <div class="flex items-center justify-between gap-2">
+      <button type="button" id="aa-back-to-step-2" class="text-xs text-gray-500 hover:text-blue-600">← 返回支付方式</button>
+      <span class="text-[11px] text-gray-400">第 3 / 3 步</span>
+    </div>
+
+    <div class="rounded-lg border border-gray-200 bg-gray-50 p-3.5 space-y-2 text-sm">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs text-gray-500">付款人</span>
+        <span id="aa-confirm-name" class="font-semibold"></span>
+      </div>
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs text-gray-500">应付金额</span>
+        <span id="aa-confirm-amount" class="font-mono font-bold text-blue-700 text-base"></span>
+      </div>
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs text-gray-500">支付方式</span>
+        <span id="aa-confirm-pm" class="font-medium">{% if payment_methods.len() == 1 %}{% for pm in payment_methods %}{{ pm.name }}{% endfor %}{% else %}线下转账 / 未指定{% endif %}</span>
+      </div>
+    </div>
+
+    <form method="post" action="/aa/s/{{ token }}/claim" class="space-y-3">
+      <input type="hidden" name="participant_key" id="aa-confirm-key" value="{{ selected_key }}">
+      <input type="hidden" name="payment_method" id="aa-confirm-pm-input" data-chosen-pm-input value="{% if payment_methods.len() == 1 %}{% for pm in payment_methods %}{{ pm.name }}{% endfor %}{% endif %}">
+      <div class="space-y-1">
+        <label for="aa-claim-note" class="block text-xs font-medium text-gray-600">备注（可选）</label>
+        <input id="aa-claim-note" name="claim_note" type="text" maxlength="200" placeholder="如转账尾号或说明，如「已转」" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white">
+      </div>
+      <button type="submit" class="w-full bg-blue-600 text-white text-sm font-medium py-2.5 rounded-lg hover:bg-blue-700">确认我已付款</button>
+      <p class="text-[11px] text-center text-gray-400">提交后仅通知账主核实到账，不会自动扣款。</p>
+    </form>
+  </section>
 </article>
 
 <script>
 (() => {
-  const buttons = document.querySelectorAll('[data-pick-person]');
-  const panels = document.querySelectorAll('[data-person-panel]');
-  const payments = document.getElementById('aa-public-payments');
-  const selectPerson = (key) => {
-    buttons.forEach(btn => {
+  const stepPanels = {
+    1: document.querySelector('[data-step="1"]'),
+    2: document.querySelector('[data-step="2"]'),
+    3: document.querySelector('[data-step="3"]'),
+  };
+  const stepNavs = document.querySelectorAll('[data-step-nav]');
+  const personBtns = document.querySelectorAll('[data-pick-person]');
+  const personPanels = document.querySelectorAll('[data-person-panel]');
+  const paymentsBox = document.getElementById('aa-public-payments');
+  const step2Actions = document.getElementById('aa-step2-actions');
+  const toStep3Btn = document.getElementById('aa-to-step-3');
+  const backToStep1Btn = document.getElementById('aa-back-to-step-1');
+  const backToStep2Btn = document.getElementById('aa-back-to-step-2');
+  const pmBtns = document.querySelectorAll('[data-pick-pm]');
+  const pmPanels = document.querySelectorAll('[data-pm-panel]');
+  const pmHint = document.getElementById('aa-pm-pick-hint');
+  const pmInput = document.getElementById('aa-confirm-pm-input');
+  const confirmKey = document.getElementById('aa-confirm-key');
+  const confirmName = document.getElementById('aa-confirm-name');
+  const confirmAmount = document.getElementById('aa-confirm-amount');
+  const confirmPm = document.getElementById('aa-confirm-pm');
+
+  const needsPmPick = pmBtns.length > 1;
+  let currentStep = 1;
+  let activePerson = null;
+  let chosenPmName = pmInput ? (pmInput.value || '') : '';
+
+  const findPersonData = (key) => {
+    for (const btn of personBtns) {
+      if (btn.dataset.pickPerson === key) {
+        return {
+          key,
+          name: btn.dataset.personName || '',
+          amount: btn.dataset.personAmount || '',
+          status: btn.dataset.personStatus || 'unpaid',
+        };
+      }
+    }
+    return null;
+  };
+
+  const canEnterStep3 = () => {
+    return !!activePerson && activePerson.status === 'unpaid' && (!needsPmPick || chosenPmName !== '');
+  };
+
+  const syncStepNav = () => {
+    const isFinished = !!activePerson && activePerson.status !== 'unpaid';
+    stepNavs.forEach(nav => {
+      const n = Number(nav.dataset.stepNav);
+      const badge = nav.querySelector('[data-step-badge]');
+      const done = (isFinished && currentStep === 2) || n < currentStep;
+      const active = !done && n === currentStep;
+      nav.classList.toggle('text-blue-700', active);
+      nav.classList.toggle('font-semibold', active);
+      nav.classList.toggle('text-green-700', done);
+      nav.classList.toggle('text-gray-400', !active && !done);
+      if (badge) {
+        badge.classList.toggle('bg-blue-600', active);
+        badge.classList.toggle('text-white', active || done);
+        badge.classList.toggle('bg-green-600', done);
+        badge.classList.toggle('bg-gray-200', !active && !done);
+        badge.classList.toggle('text-gray-600', !active && !done);
+        badge.textContent = done ? '✓' : String(n);
+      }
+    });
+  };
+
+  const syncStep2Button = () => {
+    if (!toStep3Btn) return;
+    if (needsPmPick && !chosenPmName) {
+      toStep3Btn.disabled = true;
+      toStep3Btn.textContent = '请先选择支付方式';
+    } else {
+      toStep3Btn.disabled = false;
+      toStep3Btn.textContent = chosenPmName
+        ? `已通过「${chosenPmName}」转账，下一步确认 →`
+        : '已转账，下一步确认 →';
+    }
+  };
+
+  const syncConfirmView = () => {
+    if (!activePerson) return;
+    if (confirmKey) confirmKey.value = activePerson.key;
+    if (confirmName) confirmName.textContent = activePerson.name;
+    if (confirmAmount) confirmAmount.textContent = activePerson.amount;
+    if (confirmPm) confirmPm.textContent = chosenPmName || '线下转账 / 未指定';
+    if (pmInput) pmInput.value = chosenPmName;
+  };
+
+  const goToStep = (step) => {
+    if (step === 2 && !activePerson) return;
+    if (step === 3 && !canEnterStep3()) return;
+    currentStep = step;
+    [1, 2, 3].forEach(n => {
+      if (stepPanels[n]) stepPanels[n].hidden = n !== step;
+    });
+    if (step === 3) syncConfirmView();
+    syncStepNav();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const selectPerson = (key, jumpToStep2 = true) => {
+    const info = findPersonData(key);
+    activePerson = info;
+    personBtns.forEach(btn => {
       const active = btn.dataset.pickPerson === key;
       btn.classList.toggle('border-blue-500', active);
       btn.classList.toggle('bg-blue-50', active);
       btn.classList.toggle('border-gray-200', !active);
     });
-    panels.forEach(panel => {
+    personPanels.forEach(panel => {
       panel.hidden = panel.dataset.personPanel !== key;
     });
-    if (payments) payments.hidden = !key;
+    const isUnpaid = !!info && info.status === 'unpaid';
+    if (paymentsBox) paymentsBox.hidden = !isUnpaid;
+    if (step2Actions) step2Actions.hidden = !isUnpaid;
+    syncConfirmView();
+    syncStep2Button();
+    if (jumpToStep2 && info) {
+      goToStep(2);
+    } else {
+      syncStepNav();
+    }
   };
-  buttons.forEach(btn => {
-    btn.addEventListener('click', () => selectPerson(btn.dataset.pickPerson));
+
+  personBtns.forEach(btn => {
+    btn.addEventListener('click', () => selectPerson(btn.dataset.pickPerson, true));
   });
+
+  pmBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = btn.dataset.pickPm;
+      chosenPmName = btn.dataset.pmName || '';
+      pmBtns.forEach(b => {
+        const active = b.dataset.pickPm === idx;
+        b.classList.toggle('border-blue-600', active);
+        b.classList.toggle('bg-blue-50', active);
+        b.classList.toggle('text-blue-700', active);
+        b.classList.toggle('border-gray-300', !active);
+        b.classList.toggle('bg-white', !active);
+        b.classList.toggle('text-gray-700', !active);
+      });
+      pmPanels.forEach(panel => {
+        panel.hidden = panel.dataset.pmPanel !== idx;
+      });
+      if (pmHint) pmHint.hidden = true;
+      if (pmInput) pmInput.value = chosenPmName;
+      syncStep2Button();
+      syncConfirmView();
+    });
+  });
+
+  if (backToStep1Btn) backToStep1Btn.addEventListener('click', () => goToStep(1));
+  if (backToStep2Btn) backToStep2Btn.addEventListener('click', () => goToStep(2));
+  if (toStep3Btn) toStep3Btn.addEventListener('click', () => goToStep(3));
+
+  stepNavs.forEach(nav => {
+    nav.addEventListener('click', () => {
+      const target = Number(nav.dataset.stepNav);
+      if (target === 1) goToStep(1);
+      else if (target === 2 && activePerson) goToStep(2);
+      else if (target === 3 && canEnterStep3()) goToStep(3);
+    });
+  });
+
   document.querySelectorAll('[data-copy-pm]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const prev = btn.textContent;
@@ -170,6 +398,18 @@
       setTimeout(() => { btn.textContent = prev; }, 1500);
     });
   });
+
+  // 初始化：若已有预选人（单人 AA 或提交后回跳），直接进入第 2 步并同步状态
+  const initialKey = confirmKey ? confirmKey.value : '';
+  if (initialKey) {
+    selectPerson(initialKey, false);
+    currentStep = 2;
+    if (stepPanels[1]) stepPanels[1].hidden = true;
+    if (stepPanels[2]) stepPanels[2].hidden = false;
+    if (stepPanels[3]) stepPanels[3].hidden = true;
+  }
+  syncStep2Button();
+  syncStepNav();
 })();
 </script>
 {% endblock %}

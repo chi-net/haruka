@@ -315,13 +315,56 @@ document.addEventListener('htmx:responseError', event => {
 });
 document.addEventListener('htmx:sendError', () => window.harukaShowError('无法连接服务器，请检查网络或服务是否正在运行。'));
 document.addEventListener('htmx:timeout', () => window.harukaShowError('请求超时，请稍后重试。'));
+window.harukaUpdateNoteClamps = function(root = document) {
+  if (!root || !root.querySelectorAll) return;
+  root.querySelectorAll('[data-note-cell]').forEach(cell => {
+    const text = cell.querySelector('[data-note-text]');
+    const more = cell.querySelector('[data-note-more]');
+    if (!text || !more) return;
+    more.hidden = true;
+    const overflows = text.scrollHeight > text.clientHeight + 1;
+    more.hidden = !overflows;
+  });
+};
+window.harukaOpenNoteModal = function(trigger) {
+  let dialog = document.getElementById('haruka-note-dialog');
+  if (!dialog) {
+    dialog = document.createElement('dialog');
+    dialog.id = 'haruka-note-dialog';
+    dialog.className = 'm-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-gray-200 bg-white p-5 text-gray-900 shadow-2xl backdrop:bg-black/50';
+    dialog.innerHTML = '<div class="flex items-center justify-between gap-2 pb-3 border-b border-gray-100"><h2 class="text-base font-semibold">流水详情</h2><button type="button" data-note-dialog-close class="text-sm text-gray-500 hover:text-gray-900">关闭</button></div><dl class="mt-3 space-y-2 text-sm"><div class="flex justify-between gap-3"><dt class="text-gray-500 shrink-0">时间</dt><dd data-nd-time class="text-right font-mono text-xs"></dd></div><div class="flex justify-between gap-3"><dt class="text-gray-500 shrink-0">类型</dt><dd data-nd-type class="text-right"></dd></div><div class="flex justify-between gap-3"><dt class="text-gray-500 shrink-0">账户</dt><dd data-nd-account class="text-right"></dd></div><div class="flex justify-between gap-3"><dt class="text-gray-500 shrink-0">分类 / 对象</dt><dd data-nd-subject class="text-right"></dd></div><div class="flex justify-between gap-3"><dt class="text-gray-500 shrink-0">金额</dt><dd data-nd-amount class="text-right font-mono font-semibold"></dd></div></dl><div class="mt-3 pt-3 border-t border-gray-100"><div class="text-xs text-gray-500 mb-1">完整备注</div><div data-nd-note class="rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm whitespace-pre-wrap break-words leading-relaxed"></div></div>';
+    dialog.querySelector('[data-note-dialog-close]').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+    document.body.appendChild(dialog);
+  }
+  const utc = trigger.dataset.noteTime || '';
+  const localDate = window.harukaUtcDate ? window.harukaUtcDate(utc) : null;
+  dialog.querySelector('[data-nd-time]').textContent = localDate && window.harukaFormatLocalTime ? window.harukaFormatLocalTime(localDate) : utc;
+  dialog.querySelector('[data-nd-type]').textContent = trigger.dataset.noteType || '';
+  dialog.querySelector('[data-nd-account]').textContent = trigger.dataset.noteAccount || '';
+  dialog.querySelector('[data-nd-subject]').textContent = trigger.dataset.noteSubject || '';
+  dialog.querySelector('[data-nd-amount]').textContent = trigger.dataset.noteAmount || '';
+  dialog.querySelector('[data-nd-note]').textContent = trigger.dataset.noteFull || '';
+  dialog.showModal();
+};
+document.addEventListener('click', event => {
+  const trigger = event.target instanceof Element ? event.target.closest('[data-note-modal-open]') : null;
+  if (trigger) window.harukaOpenNoteModal(trigger);
+});
 document.addEventListener('DOMContentLoaded', () => {
   window.harukaSyncTimeZone();
   window.harukaInitLocalTimes(document);
+  requestAnimationFrame(() => window.harukaUpdateNoteClamps(document));
 });
+window.addEventListener('load', () => window.harukaUpdateNoteClamps(document));
+window.addEventListener('resize', () => window.harukaUpdateNoteClamps(document));
 document.addEventListener('htmx:afterSwap', event => {
   window.harukaSyncTimeZone();
   window.harukaInitLocalTimes(event.detail.target);
+  requestAnimationFrame(() => window.harukaUpdateNoteClamps(document));
+});
+document.addEventListener('htmx:afterSettle', () => {
+  requestAnimationFrame(() => window.harukaUpdateNoteClamps(document));
 });
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('/service-worker.js').catch(error => console.warn('Service Worker 注册失败', error)));

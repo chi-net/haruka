@@ -9,13 +9,29 @@
     {% if !slice.note.is_empty() %}<p class="text-xs text-gray-600 mt-1.5">{{ slice.note }}</p>{% endif %}
   </header>
 
-  {% if claimed_just_now %}
-  <div class="mx-5 mt-4 rounded-lg border border-green-200 bg-green-50 px-3.5 py-2.5 text-xs text-green-700">
-    已通知账主你已完成付款，请等待核实入账。
-  </div>
+  {% if status == "unpaid" %}
+  <nav aria-label="付款步骤" class="px-5 py-2.5 bg-gray-50 border-b border-gray-100">
+    <div class="grid grid-cols-2 gap-2 text-xs">
+      <button type="button" data-step-nav="1" class="flex items-center justify-center gap-1 rounded-md py-1 px-2 border border-transparent text-blue-700 font-semibold transition-colors">
+        <span data-step-badge="1" class="inline-flex h-4 w-4 items-center justify-center rounded-full bg-blue-600 text-white text-[10px] font-bold">1</span>
+        <span>选择支付方式</span>
+      </button>
+      <button type="button" data-step-nav="2" class="flex items-center justify-center gap-1 rounded-md py-1 px-2 border border-transparent text-gray-400 transition-colors">
+        <span data-step-badge="2" class="inline-flex h-4 w-4 items-center justify-center rounded-full bg-gray-200 text-gray-600 text-[10px] font-bold">2</span>
+        <span>确认付款</span>
+      </button>
+    </div>
+  </nav>
   {% endif %}
 
-  <section class="px-5 py-4 border-b border-gray-100 space-y-3">
+  <!-- 第 1 步：核对明细与选择支付方式 -->
+  <section data-step="1" class="px-5 py-4 space-y-4">
+    {% if claimed_just_now %}
+    <div class="rounded-lg border border-green-200 bg-green-50 px-3.5 py-2.5 text-xs text-green-700">
+      已通知账主你已完成付款，请等待核实入账。
+    </div>
+    {% endif %}
+
     <div class="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 flex items-center justify-between gap-3">
       <div>
         <div class="text-xs text-blue-700">{{ slice.participant_name }} 应付金额</div>
@@ -51,46 +67,197 @@
     </div>
     {% endif %}
 
+    {% if status == "confirmed" %}
+    <div class="rounded-lg border border-green-200 bg-green-50 px-3.5 py-2.5 text-xs text-green-700">
+      本笔 AA 账主已确认收款，无需重复支付。
+    </div>
+    {% else if status == "claimed" && !claimed_just_now %}
+    <div class="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-700">
+      你已标记付款，请等待账主核实到账。
+    </div>
+    {% endif %}
+
     {% if status == "unpaid" %}
-    <form method="post" action="/aa/s/{{ token }}/claim" class="rounded-lg border border-gray-200 bg-gray-50 p-3 space-y-2.5">
-      <input type="hidden" name="participant_key" value="{{ slice.participant_key }}">
-      <input type="hidden" name="password" value="{{ password }}">
-      <div class="text-xs font-medium text-gray-700">转账完成后点下方按钮通知账主核实：</div>
-      <input name="claim_note" type="text" maxlength="200" placeholder="可选：备注支付方式或尾号，如「微信已转」" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm bg-white">
-      <button type="submit" class="w-full bg-blue-600 text-white text-sm font-medium py-2 rounded hover:bg-blue-700">我已付款（{{ slice.amount_due }}）</button>
-    </form>
+    <div class="space-y-3 pt-1">
+      {% if !slice.payment_methods.is_empty() %}
+      <div class="text-xs font-medium text-gray-500">
+        {% if slice.payment_methods.len() > 1 %}选择一种支付方式转账：{% else %}收款方式：{% endif %}
+      </div>
+      {% if slice.payment_methods.len() > 1 %}
+      <div class="flex flex-wrap gap-2" role="group" aria-label="选择支付方式">
+        {% for pm in slice.payment_methods %}
+        <button type="button" data-pick-pm="{{ loop.index0 }}" data-pm-name="{{ pm.name }}" class="rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 hover:border-blue-300 hover:bg-gray-50 transition-colors">{{ pm.name }}</button>
+        {% endfor %}
+      </div>
+      <p id="aa-pm-pick-hint" class="text-xs text-gray-400">点选上方按钮展开对应的收款码或账号信息。</p>
+      {% endif %}
+      <div class="space-y-3">
+        {% for pm in slice.payment_methods %}
+        <div data-pm-panel="{{ loop.index0 }}" {% if slice.payment_methods.len() > 1 %}hidden{% endif %} class="rounded-lg border border-gray-200 p-3.5 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-sm">{{ pm.name }}</span>
+            {% if !pm.detail_text.is_empty() %}
+            <button type="button" data-copy-pm="{{ pm.detail_text }}" class="text-xs text-blue-600 hover:underline">复制文本</button>
+            {% endif %}
+          </div>
+          {% if !pm.qr_data_url.is_empty() %}
+          <div class="flex justify-center pt-1">
+            <img src="{{ pm.qr_data_url }}" alt="{{ pm.name }}收款码" class="max-h-64 rounded-lg border border-gray-200 bg-white">
+          </div>
+          {% endif %}
+          {% if !pm.detail_text.is_empty() %}
+          <pre class="whitespace-pre-wrap break-all rounded bg-gray-50 border border-gray-100 p-2.5 text-xs text-gray-700 font-mono">{{ pm.detail_text }}</pre>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-xs text-gray-500">账主未配置在线收款码，可直接线下转账后点击下方进入确认。</p>
+      {% endif %}
+
+      <button type="button" id="aa-to-step-2" {% if slice.payment_methods.len() > 1 %}disabled{% endif %} class="w-full bg-blue-600 text-white text-sm font-medium py-2.5 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
+        {% if slice.payment_methods.len() > 1 %}请先选择支付方式{% else %}已转账，下一步确认 →{% endif %}
+      </button>
+    </div>
     {% endif %}
   </section>
 
-  {% if !slice.payment_methods.is_empty() %}
-  <section class="px-5 py-4 space-y-3">
-    <div class="text-xs font-medium text-gray-500">收款方式（扫码或复制以下信息付款）</div>
-    <div class="space-y-3">
-      {% for pm in slice.payment_methods %}
-      <div class="rounded-lg border border-gray-200 p-3.5 space-y-2">
-        <div class="flex items-center justify-between gap-2">
-          <span class="font-semibold text-sm">{{ pm.name }}</span>
-          {% if !pm.detail_text.is_empty() %}
-          <button type="button" data-copy-pm="{{ pm.detail_text }}" class="text-xs text-blue-600 hover:underline">复制文本</button>
-          {% endif %}
-        </div>
-        {% if !pm.qr_data_url.is_empty() %}
-        <div class="flex justify-center pt-1">
-          <img src="{{ pm.qr_data_url }}" alt="{{ pm.name }}收款码" class="max-h-64 rounded-lg border border-gray-200 bg-white">
-        </div>
-        {% endif %}
-        {% if !pm.detail_text.is_empty() %}
-        <pre class="whitespace-pre-wrap break-all rounded bg-gray-50 border border-gray-100 p-2.5 text-xs text-gray-700 font-mono">{{ pm.detail_text }}</pre>
-        {% endif %}
-      </div>
-      {% endfor %}
+  <!-- 第 2 步：确认已付款 -->
+  {% if status == "unpaid" %}
+  <section data-step="2" class="px-5 py-4 space-y-4" hidden>
+    <div class="flex items-center justify-between gap-2">
+      <button type="button" id="aa-back-to-step-1" class="text-xs text-gray-500 hover:text-blue-600">← 返回支付方式</button>
+      <span class="text-[11px] text-gray-400">第 2 / 2 步</span>
     </div>
+
+    <div class="rounded-lg border border-gray-200 bg-gray-50 p-3.5 space-y-2 text-sm">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs text-gray-500">付款人</span>
+        <span class="font-semibold">{{ slice.participant_name }}</span>
+      </div>
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs text-gray-500">应付金额</span>
+        <span class="font-mono font-bold text-blue-700 text-base">{{ slice.amount_due }}</span>
+      </div>
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs text-gray-500">支付方式</span>
+        <span id="aa-confirm-pm" class="font-medium">{% if slice.payment_methods.len() == 1 %}{% for pm in slice.payment_methods %}{{ pm.name }}{% endfor %}{% else %}线下转账 / 未指定{% endif %}</span>
+      </div>
+    </div>
+
+    <form method="post" action="/aa/s/{{ token }}/claim" class="space-y-3">
+      <input type="hidden" name="participant_key" value="{{ slice.participant_key }}">
+      <input type="hidden" name="password" value="{{ password }}">
+      <input type="hidden" name="payment_method" id="aa-confirm-pm-input" data-chosen-pm-input value="{% if slice.payment_methods.len() == 1 %}{% for pm in slice.payment_methods %}{{ pm.name }}{% endfor %}{% endif %}">
+      <div class="space-y-1">
+        <label for="aa-claim-note" class="block text-xs font-medium text-gray-600">备注（可选）</label>
+        <input id="aa-claim-note" name="claim_note" type="text" maxlength="200" placeholder="如转账尾号或说明，如「已转」" class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white">
+      </div>
+      <button type="submit" class="w-full bg-blue-600 text-white text-sm font-medium py-2.5 rounded-lg hover:bg-blue-700">确认我已付款</button>
+      <p class="text-[11px] text-center text-gray-400">提交后仅通知账主核实到账，不会自动扣款。</p>
+    </form>
   </section>
   {% endif %}
 </article>
 
 <script>
 (() => {
+  const step1 = document.querySelector('[data-step="1"]');
+  const step2 = document.querySelector('[data-step="2"]');
+  const stepNavs = document.querySelectorAll('[data-step-nav]');
+  const toStep2Btn = document.getElementById('aa-to-step-2');
+  const backToStep1Btn = document.getElementById('aa-back-to-step-1');
+  const pmBtns = document.querySelectorAll('[data-pick-pm]');
+  const pmPanels = document.querySelectorAll('[data-pm-panel]');
+  const pmHint = document.getElementById('aa-pm-pick-hint');
+  const pmInput = document.getElementById('aa-confirm-pm-input');
+  const confirmPm = document.getElementById('aa-confirm-pm');
+
+  const needsPmPick = pmBtns.length > 1;
+  let currentStep = 1;
+  let chosenPmName = pmInput ? (pmInput.value || '') : '';
+
+  const canEnterStep2 = () => !needsPmPick || chosenPmName !== '';
+
+  const syncStepNav = () => {
+    stepNavs.forEach(nav => {
+      const n = Number(nav.dataset.stepNav);
+      const badge = nav.querySelector('[data-step-badge]');
+      const done = n < currentStep;
+      const active = n === currentStep;
+      nav.classList.toggle('text-blue-700', active);
+      nav.classList.toggle('font-semibold', active);
+      nav.classList.toggle('text-green-700', done);
+      nav.classList.toggle('text-gray-400', !active && !done);
+      if (badge) {
+        badge.classList.toggle('bg-blue-600', active);
+        badge.classList.toggle('text-white', active || done);
+        badge.classList.toggle('bg-green-600', done);
+        badge.classList.toggle('bg-gray-200', !active && !done);
+        badge.classList.toggle('text-gray-600', !active && !done);
+        badge.textContent = done ? '✓' : String(n);
+      }
+    });
+  };
+
+  const syncNextBtn = () => {
+    if (!toStep2Btn) return;
+    if (needsPmPick && !chosenPmName) {
+      toStep2Btn.disabled = true;
+      toStep2Btn.textContent = '请先选择支付方式';
+    } else {
+      toStep2Btn.disabled = false;
+      toStep2Btn.textContent = chosenPmName
+        ? `已通过「${chosenPmName}」转账，下一步确认 →`
+        : '已转账，下一步确认 →';
+    }
+  };
+
+  const goToStep = (step) => {
+    if (!step2) return;
+    if (step === 2 && !canEnterStep2()) return;
+    currentStep = step;
+    if (step1) step1.hidden = step !== 1;
+    step2.hidden = step !== 2;
+    if (confirmPm) confirmPm.textContent = chosenPmName || '线下转账 / 未指定';
+    if (pmInput) pmInput.value = chosenPmName;
+    syncStepNav();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  pmBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = btn.dataset.pickPm;
+      chosenPmName = btn.dataset.pmName || '';
+      pmBtns.forEach(b => {
+        const active = b.dataset.pickPm === idx;
+        b.classList.toggle('border-blue-600', active);
+        b.classList.toggle('bg-blue-50', active);
+        b.classList.toggle('text-blue-700', active);
+        b.classList.toggle('border-gray-300', !active);
+        b.classList.toggle('bg-white', !active);
+        b.classList.toggle('text-gray-700', !active);
+      });
+      pmPanels.forEach(panel => {
+        panel.hidden = panel.dataset.pmPanel !== idx;
+      });
+      if (pmHint) pmHint.hidden = true;
+      if (pmInput) pmInput.value = chosenPmName;
+      if (confirmPm) confirmPm.textContent = chosenPmName || '线下转账 / 未指定';
+      syncNextBtn();
+    });
+  });
+
+  if (toStep2Btn) toStep2Btn.addEventListener('click', () => goToStep(2));
+  if (backToStep1Btn) backToStep1Btn.addEventListener('click', () => goToStep(1));
+  stepNavs.forEach(nav => {
+    nav.addEventListener('click', () => {
+      const target = Number(nav.dataset.stepNav);
+      if (target === 1) goToStep(1);
+      else if (target === 2 && canEnterStep2()) goToStep(2);
+    });
+  });
+
   document.querySelectorAll('[data-copy-pm]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const prev = btn.textContent;
@@ -103,6 +270,9 @@
       setTimeout(() => { btn.textContent = prev; }, 1500);
     });
   });
+
+  syncNextBtn();
+  syncStepNav();
 })();
 </script>
 {% endblock %}

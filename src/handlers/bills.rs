@@ -20,9 +20,9 @@ use std::{
 use crate::{
     crypto, currency,
     entity::{
-        account, account_detail, balance_adjustment, bill, bill_share, category, debt_person,
-        debt_record, installment_item, installment_plan, investment_execution, savings_project,
-        transfer,
+        aa_split, account, account_detail, balance_adjustment, bill, bill_share, category,
+        debt_person, debt_record, installment_item, installment_plan, investment_execution,
+        savings_project, transfer,
     },
     AppState, SessionDek,
 };
@@ -231,6 +231,58 @@ struct QuickEntryPageTemplate {
     quick_redirect_to: String,
     first_due_date: String,
     entry_time_lock_days: i32,
+}
+
+#[derive(Template)]
+#[template(path = "bill_detail.html")]
+struct BillDetailTemplate {
+    is_private: bool,
+    is_food: bool,
+    back_url: String,
+    back_label: String,
+    record_type: String,
+    happened_at: String,
+    account_id: i64,
+    account_name: String,
+    category: String,
+    note: String,
+    amount: String,
+    aa_net_amount: String,
+    refund_summary: String,
+    money_class: String,
+    edit_url: String,
+    refund_url: String,
+    share_url: String,
+    aa_new_url: String,
+    delete_action: String,
+    delete_confirm: String,
+    installment_url: String,
+    aa_group_url: String,
+    aa_splits: Vec<BillAaSplitLink>,
+    aa_parent: Option<BillRelatedItem>,
+    aa_children: Vec<BillRelatedItem>,
+    refund_parent: Option<BillRelatedItem>,
+    refund_children: Vec<BillRelatedItem>,
+}
+
+struct BillAaSplitLink {
+    id: i64,
+    title: String,
+}
+
+struct BillRelatedItem {
+    id: i64,
+    title: String,
+    happened_at: String,
+    account_name: String,
+    amount: String,
+    money_class: String,
+}
+
+#[derive(Deserialize)]
+struct SplitTitlePayload {
+    #[serde(default)]
+    title: String,
 }
 
 #[derive(Template)]
@@ -2422,6 +2474,350 @@ pub(crate) fn require_bill_access(bill: &bill::Model, unlocked: bool) -> Handler
         return Err((StatusCode::NOT_FOUND, "账单不存在".into()));
     }
     Ok(())
+}
+
+pub async fn detail(
+    State(state): State<AppState>,
+    Extension(SessionDek(dek)): Extension<SessionDek>,
+    Extension(time_zone): Extension<super::ClientTimeZone>,
+    Extension(crate::privacy::PrivacyAccess(unlocked)): Extension<crate::privacy::PrivacyAccess>,
+    Path(id): Path<i64>,
+) -> HandlerResult<Html<String>> {
+    let b = bill::Entity::find_by_id(id)
+        .one(&state.db)
+        .await
+        .map_err(err500)?
+        .ok_or((StatusCode::NOT_FOUND, "账单不存在".into()))?;
+    require_bill_access(&b, unlocked)?;
+
+    let accounts = account::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(err500)?;
+    let details: HashMap<i64, account_detail::Model> = account_detail::Entity::find()
+        .all(&state.db)
+        .await
+        .map_err(err500)?
+        .into_iter()
+        .map(|d| (d.account_id, d))
+        .collect();
+    let account_names = account_display_names(&dek, &accounts, &details);
+    let account_currencies: HashMap<i64, String> = accounts
+        .iter()
+        .map(|a| (a.id, a.currency.clone()))
+        .collect();
+    let default_currency = currency::default_currency(&state).await.map_err(err500)?;
+    let bill_currency = account_currencies
+        .get(&b.account_id)
+        .cloned()
+        .unwrap_or_else(|| default_currency.clone());
+    let account_name = account_names
+        .get(&b.account_id)
+        .cloned()
+        .unwrap_or_else(|| "已删除账户".into());
+    let account_id = account_names
+        .contains_key(&b.account_id)
+        .then_some(b.account_id)
+        .unwrap_or(0);
+
+    let is_transfer_fee = transfer::Entity::find()
+        .filter(transfer::Column::FeeBillId.eq(b.id))
+        .one(&state.db)
+        .await
+        .map_err(err500)?
+        .is_some();
+    let is_investment_fee = investment_execution::Entity::find()
+        .filter(investment_execution::Column::FeeBillId.eq(b.id))
+        .one(&state.db)
+        .await
+        .map_err(err500)?
+        .is_some();
+    let is_installment_fee = installment_item::Entity::find()
+        .filter(installment_item::Column::ChargeBillId.eq(b.id))
+        .one(&state.db)
+        .await
+        .map_err(err500)?
+        .is_some();
+    let automatic_fee = is_transfer_fee || is_investment_fee || is_installment_fee;
+    let plan = installment_plan::Entity::find()
+        .filter(installment_plan::Column::BillId.eq(b.id))
+        .one(&state.db)
+        .await
+        .map_err(err500)?;
+
+    let refund_children_models = bill::Entity::find()
+        .filter(bill::Column::RefundOfBillId.eq(b.id))
+        .order_by_desc(bill::Column::HappenedAt)
+        .all(&state.db)
+        .await
+        .map_err(err500)?;
+    let refund_parent_model = match b.refund_of_bill_id {
+        Some(orig_id) => bill::Entity::find_by_id(orig_id)
+            .one(&state.db)
+            .await
+            .map_err(err500)?
+            .filter(|item| !item.is_private || unlocked),
+        None => None,
+    };
+    let aa_children_models = if b.is_aa {
+        bill::Entity::find()
+            .filter(bill::Column::AaOfBillId.eq(b.id))
+            .order_by_desc(bill::Column::HappenedAt)
+            .all(&state.db)
+            .await
+            .map_err(err500)?
+            .into_iter()
+            .filter(|item| !item.is_private || unlocked)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let aa_parent_model = match b.aa_of_bill_id {
+        Some(parent_id) => bill::Entity::find_by_id(parent_id)
+            .one(&state.db)
+            .await
+            .map_err(err500)?
+            .filter(|item| !item.is_private || unlocked),
+        None => None,
+    };
+
+    let refunds = super::refunds::RefundTotals::new(
+        &dek,
+        std::iter::once(&b)
+            .chain(refund_children_models.iter())
+            .chain(aa_children_models.iter()),
+    );
+    let incoming = b.kind == "income";
+    let amount_cents = crypto::decrypt_cents(&dek, &b.amount);
+    let refund_status = refunds.status(&dek, &b);
+    let refunded_cents: i64 = refund_children_models
+        .iter()
+        .map(|item| crypto::decrypt_cents(&dek, &item.amount))
+        .sum();
+    let refund_summary = if refunded_cents > 0 {
+        let remain = amount_cents.saturating_sub(refunded_cents);
+        format!(
+            "已退款 {} · 剩余 {}",
+            currency::format(refunded_cents, &bill_currency),
+            currency::format(remain, &bill_currency)
+        )
+    } else {
+        String::new()
+    };
+
+    let aa_net_amount = if !incoming && refunds.has_aa_incomes(b.id) {
+        let net_cents = if let Some(same_net) =
+            refunds.aa_same_currency_net(&dek, &b, &account_currencies, &bill_currency)
+        {
+            same_net
+        } else {
+            let mut needed = HashSet::new();
+            needed.insert(bill_currency.clone());
+            for child in &aa_children_models {
+                if let Some(code) = account_currencies.get(&child.account_id) {
+                    needed.insert(code.clone());
+                }
+            }
+            if let Ok(rates) =
+                currency::RateTable::load(&state, needed, &bill_currency, time_zone.today()).await
+            {
+                refunds
+                    .converted_amount(&dek, &b, &account_currencies, &bill_currency, &rates)
+                    .unwrap_or_else(|_| refunds.amount(&dek, &b))
+            } else {
+                refunds.amount(&dek, &b)
+            }
+        };
+        format!("-{}", currency::format(net_cents, &bill_currency))
+    } else {
+        String::new()
+    };
+
+    let record_type = if b.refund_of_bill_id.is_some() {
+        "退款".into()
+    } else if !refund_status.is_empty() {
+        expense_record_type(plan.is_some(), !incoming && b.is_aa, refund_status)
+    } else if incoming {
+        if b.aa_of_bill_id.is_some() {
+            "收入(AA)".into()
+        } else {
+            "收入".into()
+        }
+    } else if is_investment_fee {
+        "支出 · 定投手续费（自动）".into()
+    } else if is_transfer_fee {
+        "支出 · 转账手续费（自动）".into()
+    } else if is_installment_fee {
+        "支出 · 分期费用（自动）".into()
+    } else {
+        expense_record_type(plan.is_some(), b.is_aa, "")
+    };
+
+    let to_related = |item: &bill::Model| -> BillRelatedItem {
+        let item_incoming = item.kind == "income";
+        let item_amount = crypto::decrypt_cents(&dek, &item.amount);
+        let item_currency = account_currencies
+            .get(&item.account_id)
+            .map(String::as_str)
+            .unwrap_or(&default_currency);
+        let item_note = crypto::decrypt_string(&dek, &item.note);
+        let item_cat = crypto::decrypt_string(&dek, &item.category);
+        BillRelatedItem {
+            id: item.id,
+            title: if item_note.is_empty() {
+                item_cat
+            } else {
+                item_note
+            },
+            happened_at: item.happened_at.format(TIME_FMT).to_string(),
+            account_name: account_names
+                .get(&item.account_id)
+                .cloned()
+                .unwrap_or_else(|| "已删除账户".into()),
+            amount: format!(
+                "{}{}",
+                if item_incoming { "+" } else { "-" },
+                currency::format(item_amount, item_currency)
+            ),
+            money_class: if item_incoming {
+                "text-green-600"
+            } else {
+                "text-red-600"
+            }
+            .into(),
+        }
+    };
+
+    let aa_splits = if !b.is_private {
+        let mut split_ids_seen = HashSet::new();
+        let mut links = Vec::new();
+        let mut target_ids = vec![b.id];
+        if let Some(parent_id) = b.aa_of_bill_id {
+            target_ids.push(parent_id);
+        }
+        for target_id in target_ids {
+            let pattern = format!(",{target_id},");
+            let found = aa_split::Entity::find()
+                .filter(aa_split::Column::SourceBillIds.contains(&pattern))
+                .order_by_desc(aa_split::Column::Id)
+                .all(&state.db)
+                .await
+                .map_err(err500)?;
+            for split in found {
+                if split_ids_seen.insert(split.id) {
+                    let title = crypto::decrypt(&dek, &split.payload)
+                        .and_then(|bytes| serde_json::from_slice::<SplitTitlePayload>(&bytes).ok())
+                        .map(|p| p.title)
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or_else(|| format!("AA 结算单 #{}", split.id));
+                    links.push(BillAaSplitLink {
+                        id: split.id,
+                        title,
+                    });
+                }
+            }
+        }
+        links
+    } else {
+        Vec::new()
+    };
+
+    let base_list_url = if b.is_private {
+        "/privacy/bills"
+    } else {
+        "/bills"
+    };
+    let aa_group_url = if let Some(parent_id) = b.aa_of_bill_id {
+        format!("{base_list_url}?aa_group={parent_id}")
+    } else if b.is_aa && !aa_children_models.is_empty() {
+        format!("{base_list_url}?aa_group={}", b.id)
+    } else {
+        String::new()
+    };
+
+    let edit_url = if automatic_fee
+        || b.refund_of_bill_id.is_some()
+        || (refund_status == "已退款" && plan.is_none())
+    {
+        String::new()
+    } else {
+        format!("/bills/{}/edit", b.id)
+    };
+    let refund_url = if !incoming && refund_status != "已退款" {
+        format!("/bills/{}/refund", b.id)
+    } else {
+        String::new()
+    };
+    let share_url = if b.is_private {
+        String::new()
+    } else {
+        format!("/bills/{}/share", b.id)
+    };
+    let aa_new_url = if !b.is_private && !incoming && b.refund_of_bill_id.is_none() {
+        format!("/aa/new?bill_ids={}", b.id)
+    } else {
+        String::new()
+    };
+    let delete_action = if automatic_fee || (!refund_children_models.is_empty() && plan.is_some()) {
+        String::new()
+    } else {
+        format!("/bills/{}/delete", b.id)
+    };
+    let delete_confirm = if !refund_children_models.is_empty() {
+        "确认删除这条账单及其全部退款流水？账户余额将按净影响回滚。".into()
+    } else if !aa_children_models.is_empty() {
+        "确认删除这条 AA 支出？已关联的 AA 收入会保留并恢复为普通收入。".into()
+    } else {
+        "确认删除这条账单？".into()
+    };
+
+    let html = BillDetailTemplate {
+        is_private: b.is_private,
+        is_food: b.is_food,
+        back_url: base_list_url.into(),
+        back_label: if b.is_private {
+            "返回隐私账单".into()
+        } else {
+            "返回账单".into()
+        },
+        record_type,
+        happened_at: b.happened_at.format(TIME_FMT).to_string(),
+        account_id,
+        account_name,
+        category: crypto::decrypt_string(&dek, &b.category),
+        note: crypto::decrypt_string(&dek, &b.note),
+        amount: format!(
+            "{}{}",
+            if incoming { "+" } else { "-" },
+            currency::format(amount_cents, &bill_currency)
+        ),
+        aa_net_amount,
+        refund_summary,
+        money_class: if incoming {
+            "text-green-600"
+        } else {
+            "text-red-600"
+        }
+        .into(),
+        edit_url,
+        refund_url,
+        share_url,
+        aa_new_url,
+        delete_action,
+        delete_confirm,
+        installment_url: plan
+            .map(|p| format!("/installments/{}", p.id))
+            .unwrap_or_default(),
+        aa_group_url,
+        aa_splits,
+        aa_parent: aa_parent_model.as_ref().map(to_related),
+        aa_children: aa_children_models.iter().map(to_related).collect(),
+        refund_parent: refund_parent_model.as_ref().map(to_related),
+        refund_children: refund_children_models.iter().map(to_related).collect(),
+    }
+    .render()
+    .map_err(err500)?;
+    Ok(Html(html))
 }
 
 pub async fn edit_form(
