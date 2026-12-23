@@ -510,6 +510,10 @@ async fn main() {
         )
         .route("/aa", get(handlers::aa::list).post(handlers::aa::create))
         .route("/aa/new", get(handlers::aa::new_form))
+        .route(
+            "/aa/checkout",
+            get(handlers::aa::checkout::form).post(handlers::aa::checkout::submit),
+        )
         .route("/aa/fx-quote", get(handlers::aa::fx_quote))
         .route(
             "/aa/payment-methods",

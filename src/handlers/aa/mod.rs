@@ -1,3 +1,4 @@
+pub mod checkout;
 pub mod payment_methods;
 pub mod public;
 
@@ -82,8 +83,17 @@ fn generate_access_code() -> String {
         .collect()
 }
 
-fn format_source_bill_ids(items: &[AaItemPayload]) -> String {
-    let mut ids: Vec<i64> = items.iter().filter_map(|item| item.bill_id).collect();
+fn format_source_bill_ids(payload: &AaSplitPayload) -> String {
+    let mut ids: Vec<i64> = payload
+        .items
+        .iter()
+        .filter_map(|item| item.bill_id)
+        .collect();
+    for &(bid, _) in &payload.settlement_bill_ids {
+        if bid > 0 {
+            ids.push(bid);
+        }
+    }
     ids.sort_unstable();
     ids.dedup();
     if ids.is_empty() {
@@ -99,6 +109,20 @@ fn format_source_bill_ids(items: &[AaItemPayload]) -> String {
     }
 }
 
+fn default_coupon_count() -> i32 {
+    1
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct AaCouponPayload {
+    #[serde(default)]
+    pub(crate) name: String,
+    pub(crate) cost_cents: i64,
+    pub(crate) value_cents: i64,
+    #[serde(default = "default_coupon_count")]
+    pub(crate) count: i32,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct AaSplitPayload {
     pub(crate) title: String,
@@ -111,6 +135,15 @@ pub(crate) struct AaSplitPayload {
     pub(crate) payment_method_ids: Vec<i64>,
     pub(crate) participants: Vec<AaParticipantPayload>,
     pub(crate) items: Vec<AaItemPayload>,
+    #[serde(default)]
+    pub(crate) coupons: Vec<AaCouponPayload>,
+    #[serde(default)]
+    pub(crate) manual_totals_enabled: bool,
+    #[serde(default)]
+    pub(crate) manual_totals: HashMap<String, i64>,
+    /// 买单助手一次扣款生成的支出账单列表：(bill_id, 权重分)，用于确认收款时自动挂钩抵消。
+    #[serde(default)]
+    pub(crate) settlement_bill_ids: Vec<(i64, i64)>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -167,10 +200,16 @@ pub(crate) struct PublicParticipantSlice {
     pub(crate) note: String,
     pub(crate) settle_currency: String,
     pub(crate) created_at: String,
+    #[serde(default)]
+    pub(crate) gross_total: String,
+    #[serde(default)]
+    pub(crate) coupon_summary: String,
     pub(crate) participant_key: String,
     pub(crate) participant_name: String,
     pub(crate) amount_due: String,
     pub(crate) amount_cents: i64,
+    #[serde(default)]
+    pub(crate) discount_note: String,
     pub(crate) items: Vec<PublicItemBreakdown>,
     pub(crate) payment_methods: Vec<PublicPaymentMethod>,
 }
@@ -182,6 +221,8 @@ pub(crate) struct PublicOpenParticipant {
     pub(crate) is_self: bool,
     pub(crate) amount_due: String,
     pub(crate) amount_cents: i64,
+    #[serde(default)]
+    pub(crate) discount_note: String,
     pub(crate) items: Vec<PublicItemBreakdown>,
 }
 
@@ -191,6 +232,10 @@ pub(crate) struct PublicOpenSnapshot {
     pub(crate) note: String,
     pub(crate) settle_currency: String,
     pub(crate) total_amount: String,
+    #[serde(default)]
+    pub(crate) gross_total: String,
+    #[serde(default)]
+    pub(crate) coupon_summary: String,
     pub(crate) created_at: String,
     pub(crate) require_password: bool,
     #[serde(default)]
@@ -217,12 +262,18 @@ pub(crate) struct ComputedParticipant {
     pub(crate) name: String,
     pub(crate) is_self: bool,
     pub(crate) password: String,
+    pub(crate) gross_cents: i64,
     pub(crate) total_cents: i64,
+    pub(crate) discount_note: String,
     pub(crate) shares: Vec<ComputedItemShare>,
 }
 
 pub(crate) struct ComputedSplit {
+    pub(crate) gross_cents: i64,
+    pub(crate) coupon_cost_cents: i64,
+    pub(crate) store_cash_cents: i64,
     pub(crate) total_cents: i64,
+    pub(crate) coupon_summary: String,
     pub(crate) participants: Vec<ComputedParticipant>,
 }
 
@@ -292,7 +343,9 @@ pub(crate) fn compute_split(payload: &AaSplitPayload) -> HandlerResult<ComputedS
                     name: p.name.trim().to_string(),
                     is_self: p.is_self,
                     password: p.password.trim().to_string(),
+                    gross_cents: 0,
                     total_cents: 0,
+                    discount_note: String::new(),
                     shares: Vec::new(),
                 },
             )
@@ -411,7 +464,13 @@ pub(crate) fn compute_split(payload: &AaSplitPayload) -> HandlerResult<ComputedS
                 .collect()
         };
 
-        let split_desc = if item.split_mode == "custom" {
+        let split_desc = if unique_participants.len() == 1 {
+            let solo_name = computed_map
+                .get(&unique_participants[0])
+                .map(|p| p.name.as_str())
+                .unwrap_or("单人");
+            format!("{solo_name} 独享")
+        } else if item.split_mode == "custom" {
             format!("{} 人自定义分摊", unique_participants.len())
         } else {
             format!("{} 人均摊", unique_participants.len())
@@ -419,10 +478,11 @@ pub(crate) fn compute_split(payload: &AaSplitPayload) -> HandlerResult<ComputedS
 
         for (key, share_cents) in shares {
             if let Some(entry) = computed_map.get_mut(&key) {
-                entry.total_cents = entry
-                    .total_cents
+                entry.gross_cents = entry
+                    .gross_cents
                     .checked_add(share_cents)
                     .ok_or_else(|| bad_request("个人应付金额超出范围"))?;
+                entry.total_cents = entry.gross_cents;
                 entry.shares.push(ComputedItemShare {
                     item_title: title.to_string(),
                     bill_id: item.bill_id,
@@ -437,13 +497,170 @@ pub(crate) fn compute_split(payload: &AaSplitPayload) -> HandlerResult<ComputedS
         }
     }
 
-    let participants = payload
+    let gross_cents = total_cents;
+    let mut coupon_cost_cents = 0i64;
+    let mut coupon_value_cents = 0i64;
+    let mut coupon_parts = Vec::new();
+    for coupon in &payload.coupons {
+        if coupon.count <= 0 || coupon.count > 100 {
+            return Err(bad_request("券的数量必须在 1 到 100 之间"));
+        }
+        if coupon.cost_cents < 0 || coupon.value_cents <= 0 {
+            return Err(bad_request("买券实付不能为负，抵扣面额必须大于 0"));
+        }
+        let count = i64::from(coupon.count);
+        let cost = coupon
+            .cost_cents
+            .checked_mul(count)
+            .ok_or_else(|| bad_request("券金额超出范围"))?;
+        let val = coupon
+            .value_cents
+            .checked_mul(count)
+            .ok_or_else(|| bad_request("券金额超出范围"))?;
+        coupon_cost_cents = coupon_cost_cents
+            .checked_add(cost)
+            .ok_or_else(|| bad_request("券金额超出范围"))?;
+        coupon_value_cents = coupon_value_cents
+            .checked_add(val)
+            .ok_or_else(|| bad_request("券金额超出范围"))?;
+        let cname = if coupon.name.trim().is_empty() {
+            "代金券".to_string()
+        } else {
+            coupon.name.trim().to_string()
+        };
+        let qty_suffix = if coupon.count > 1 {
+            format!(" ×{}", coupon.count)
+        } else {
+            String::new()
+        };
+        coupon_parts.push(format!(
+            "{cname}（{} 抵 {}{qty_suffix}）",
+            currency::format(coupon.cost_cents, &payload.settle_currency),
+            currency::format(coupon.value_cents, &payload.settle_currency),
+        ));
+    }
+
+    let store_cash_cents = gross_cents.saturating_sub(coupon_value_cents);
+    let final_total_cents = store_cash_cents
+        .checked_add(coupon_cost_cents)
+        .ok_or_else(|| bad_request("实付总金额超出范围"))?;
+    if final_total_cents <= 0 {
+        return Err(bad_request("用券折算后的实付总金额必须大于 0"));
+    }
+
+    let coupon_summary = if !payload.coupons.is_empty() {
+        let saved = gross_cents.saturating_sub(final_total_cents);
+        let saved_str = if saved > 0 {
+            format!(
+                "，净省 {}",
+                currency::format(saved, &payload.settle_currency)
+            )
+        } else if saved < 0 {
+            format!(
+                "，多付 {}",
+                currency::format(saved.saturating_neg(), &payload.settle_currency)
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "原价 {} · 用券：{}（实付 {} 抵 {}，门店尾款 {}）· 实付合计 {}{saved_str}",
+            currency::format(gross_cents, &payload.settle_currency),
+            coupon_parts.join(" + "),
+            currency::format(coupon_cost_cents, &payload.settle_currency),
+            currency::format(coupon_value_cents, &payload.settle_currency),
+            currency::format(store_cash_cents, &payload.settle_currency),
+            currency::format(final_total_cents, &payload.settle_currency),
+        )
+    } else {
+        String::new()
+    };
+
+    let mut participants: Vec<ComputedParticipant> = payload
         .participants
         .iter()
         .filter_map(|p| computed_map.remove(&p.key))
         .collect();
+
+    if payload.manual_totals_enabled {
+        let mut manual_sum = 0i64;
+        for p in &mut participants {
+            let cents = payload.manual_totals.get(&p.key).copied().unwrap_or(0);
+            if cents < 0 {
+                return Err(bad_request(&format!(
+                    "参与人「{}」的手动应付金额不能为负数",
+                    p.name
+                )));
+            }
+            manual_sum = manual_sum
+                .checked_add(cents)
+                .ok_or_else(|| bad_request("手动应付金额超出范围"))?;
+            p.total_cents = cents;
+            if p.gross_cents > 0 && p.gross_cents != cents {
+                p.discount_note = format!(
+                    "原价小计 {}，已手动设定应付 {}",
+                    currency::format(p.gross_cents, &payload.settle_currency),
+                    currency::format(cents, &payload.settle_currency),
+                );
+            } else {
+                p.discount_note = "已手动设定每人应付金额".into();
+            }
+        }
+        if manual_sum != final_total_cents {
+            return Err(bad_request(&format!(
+                "手动填写的每人总应付合计为 {}，与实际总支出 {} 不一致",
+                currency::format(manual_sum, &payload.settle_currency),
+                currency::format(final_total_cents, &payload.settle_currency),
+            )));
+        }
+    } else if !payload.coupons.is_empty() && final_total_cents != gross_cents {
+        // 按各人原价小计占比分摊用券后的真实总支出，1 分尾差优先归本人。
+        let mut weighted_indices: Vec<usize> = participants
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.gross_cents > 0)
+            .map(|(i, _)| i)
+            .collect();
+        if let Some(self_pos) = weighted_indices
+            .iter()
+            .position(|&i| participants[i].is_self)
+        {
+            let s = weighted_indices.remove(self_pos);
+            weighted_indices.push(s); // 放到最后一项，吸收整数舍入尾差
+        }
+        let weight_sum: i64 = weighted_indices
+            .iter()
+            .map(|&i| participants[i].gross_cents)
+            .sum();
+        if weight_sum > 0 {
+            let mut allocated = 0i64;
+            for (pos, &idx) in weighted_indices.iter().enumerate() {
+                let target = if pos + 1 == weighted_indices.len() {
+                    final_total_cents.saturating_sub(allocated)
+                } else {
+                    let scaled = (i128::from(final_total_cents)
+                        * i128::from(participants[idx].gross_cents)
+                        + i128::from(weight_sum) / 2)
+                        / i128::from(weight_sum);
+                    (scaled as i64).clamp(0, final_total_cents.saturating_sub(allocated))
+                };
+                allocated = allocated.saturating_add(target);
+                participants[idx].total_cents = target;
+                let gross_fmt =
+                    currency::format(participants[idx].gross_cents, &payload.settle_currency);
+                let net_fmt = currency::format(target, &payload.settle_currency);
+                participants[idx].discount_note =
+                    format!("原价小计 {gross_fmt}，按用券折扣折算后应付 {net_fmt}");
+            }
+        }
+    }
+
     Ok(ComputedSplit {
-        total_cents,
+        gross_cents,
+        coupon_cost_cents,
+        store_cash_cents,
+        total_cents: final_total_cents,
+        coupon_summary,
         participants,
     })
 }
@@ -539,6 +756,11 @@ fn build_public_snapshots(
 ) -> HandlerResult<(String, HashMap<String, (Vec<u8>, String)>)> {
     let created_str = created_at.format(TIME_FMT).to_string();
     let total_amount = currency::format(computed.total_cents, &payload.settle_currency);
+    let gross_total = if computed.gross_cents != computed.total_cents {
+        currency::format(computed.gross_cents, &payload.settle_currency)
+    } else {
+        String::new()
+    };
     let token_key = aa_share_key(token_bytes, "", salt);
 
     if !payload.require_password {
@@ -551,6 +773,7 @@ fn build_public_snapshots(
                 is_self: p.is_self,
                 amount_due: currency::format(p.total_cents, &payload.settle_currency),
                 amount_cents: p.total_cents,
+                discount_note: p.discount_note.clone(),
                 items: p
                     .shares
                     .iter()
@@ -571,6 +794,8 @@ fn build_public_snapshots(
             note: payload.note.trim().to_string(),
             settle_currency: payload.settle_currency.clone(),
             total_amount,
+            gross_total,
+            coupon_summary: computed.coupon_summary.clone(),
             created_at: created_str,
             require_password: false,
             participants: open_participants,
@@ -587,6 +812,8 @@ fn build_public_snapshots(
         note: payload.note.trim().to_string(),
         settle_currency: payload.settle_currency.clone(),
         total_amount: String::new(),
+        gross_total: String::new(),
+        coupon_summary: String::new(),
         created_at: created_str.clone(),
         require_password: true,
         participants: Vec::new(),
@@ -608,10 +835,13 @@ fn build_public_snapshots(
             note: payload.note.trim().to_string(),
             settle_currency: payload.settle_currency.clone(),
             created_at: created_str.clone(),
+            gross_total: gross_total.clone(),
+            coupon_summary: computed.coupon_summary.clone(),
             participant_key: p.key.clone(),
             participant_name: p.name.clone(),
             amount_due: currency::format(p.total_cents, &payload.settle_currency),
             amount_cents: p.total_cents,
+            discount_note: p.discount_note.clone(),
             items: p
                 .shares
                 .iter()
@@ -746,6 +976,7 @@ struct DetailParticipantRow {
     password: String,
     amount_due: String,
     amount_input: String,
+    discount_note: String,
     status: String,
     claimed_at: String,
     claim_note: String,
@@ -784,6 +1015,9 @@ struct AaDetailTemplate {
     note: String,
     settle_currency: String,
     total_amount: String,
+    gross_total: String,
+    coupon_summary: String,
+    manual_totals_enabled: bool,
     status: String,
     share_enabled: bool,
     require_password: bool,
@@ -959,11 +1193,15 @@ pub async fn list(
             Ok(p) => p,
             Err(_) => continue,
         };
-        let total_cents: i64 = payload
-            .items
-            .iter()
-            .map(|i| i.settled_cents.saturating_add(i.adjustment_cents))
-            .sum();
+        let total_cents = compute_split(&payload)
+            .map(|c| c.total_cents)
+            .unwrap_or_else(|_| {
+                payload
+                    .items
+                    .iter()
+                    .map(|i| i.settled_cents.saturating_add(i.adjustment_cents))
+                    .sum()
+            });
         let parts = by_split.get(&split.id).map(Vec::as_slice).unwrap_or(&[]);
         let other_count = parts.iter().filter(|p| !p.is_self).count();
         let confirmed_count = parts
@@ -1123,6 +1361,10 @@ pub async fn new_form(
         payment_method_ids: default_pm_ids,
         participants: default_participants,
         items: initial_items,
+        coupons: Vec::new(),
+        manual_totals_enabled: false,
+        manual_totals: HashMap::new(),
+        settlement_bill_ids: Vec::new(),
     };
 
     let html = AaEditorTemplate {
@@ -1284,7 +1526,7 @@ pub async fn create(
         };
 
     let payload_bytes = serde_json::to_vec(&payload).map_err(err500)?;
-    let source_bill_ids = format_source_bill_ids(&payload.items);
+    let source_bill_ids = format_source_bill_ids(&payload);
 
     let transaction = state.db.begin().await.map_err(err500)?;
     validate_linked_bills_and_mark_aa(&transaction, &payload, share_enabled).await?;
@@ -1443,7 +1685,7 @@ pub async fn update(
         };
 
     let payload_bytes = serde_json::to_vec(&payload).map_err(err500)?;
-    let source_bill_ids = format_source_bill_ids(&payload.items);
+    let source_bill_ids = format_source_bill_ids(&payload);
 
     let transaction = state.db.begin().await.map_err(err500)?;
     validate_linked_bills_and_mark_aa(&transaction, &payload, share_enabled).await?;
@@ -1765,12 +2007,15 @@ pub async fn detail(
         let confirmed_bill_ids: Vec<i64> = db_p
             .and_then(|m| serde_json::from_str(&m.confirmed_bill_ids).ok())
             .unwrap_or_default();
-        let linked_bill_count = p
-            .shares
-            .iter()
-            .filter_map(|s| s.bill_id)
-            .collect::<HashSet<_>>()
-            .len();
+        let mut linked_bill_ids: HashSet<i64> = p.shares.iter().filter_map(|s| s.bill_id).collect();
+        if linked_bill_ids.is_empty() {
+            for &(bid, _) in &payload.settlement_bill_ids {
+                if bid > 0 {
+                    linked_bill_ids.insert(bid);
+                }
+            }
+        }
+        let linked_bill_count = linked_bill_ids.len();
         let amount_due = currency::format(p.total_cents, &payload.settle_currency);
         let breakdown: Vec<PublicItemBreakdown> = p
             .shares
@@ -1807,6 +2052,7 @@ pub async fn detail(
             password: p.password.clone(),
             amount_due,
             amount_input: super::fmt_cents(p.total_cents),
+            discount_note: p.discount_note.clone(),
             status,
             claimed_at,
             claim_note,
@@ -1825,6 +2071,13 @@ pub async fn detail(
         note: payload.note,
         settle_currency: payload.settle_currency.clone(),
         total_amount: currency::format(computed.total_cents, &payload.settle_currency),
+        gross_total: if computed.gross_cents != computed.total_cents {
+            currency::format(computed.gross_cents, &payload.settle_currency)
+        } else {
+            String::new()
+        },
+        coupon_summary: computed.coupon_summary,
+        manual_totals_enabled: payload.manual_totals_enabled,
         status: split.status,
         share_enabled: split.share_enabled,
         require_password: split.require_password,
@@ -1963,10 +2216,18 @@ pub async fn confirm_participant(
             *bill_weights_map.entry(bid).or_insert(0) += share.share_cents;
         }
     }
-    let bill_weights: Vec<(i64, i64)> = bill_order
+    let mut bill_weights: Vec<(i64, i64)> = bill_order
         .into_iter()
         .map(|bid| (bid, bill_weights_map[&bid]))
         .collect();
+    if bill_weights.is_empty() && !payload.settlement_bill_ids.is_empty() {
+        bill_weights = payload
+            .settlement_bill_ids
+            .iter()
+            .copied()
+            .filter(|&(bid, w)| bid > 0 && w > 0)
+            .collect();
+    }
 
     let note_base = if form.note.trim().is_empty() {
         format!("AA收款 · {}（{}）", computed_p.name, payload.title)
@@ -2125,13 +2386,21 @@ pub async fn link_existing_income(
         return Err(bad_request("该收入账单已挂钩到其他 AA 支出"));
     }
 
-    let linked_bill_ids: Vec<i64> = computed_p
+    let mut linked_bill_ids: Vec<i64> = computed_p
         .shares
         .iter()
         .filter_map(|s| s.bill_id)
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
+    if linked_bill_ids.is_empty() {
+        linked_bill_ids = payload
+            .settlement_bill_ids
+            .iter()
+            .map(|&(bid, _)| bid)
+            .filter(|&bid| bid > 0)
+            .collect();
+    }
     let target_expense_id = if linked_bill_ids.len() == 1 {
         Some(linked_bill_ids[0])
     } else {

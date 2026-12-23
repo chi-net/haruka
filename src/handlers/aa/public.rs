@@ -80,6 +80,7 @@ struct OpenParticipantView {
     name: String,
     is_self: bool,
     amount_due: String,
+    discount_note: String,
     status: String,
     items: Vec<super::PublicItemBreakdown>,
 }
@@ -91,6 +92,8 @@ struct AaPublicOpenTemplate {
     title: String,
     note: String,
     total_amount: String,
+    gross_total: String,
+    coupon_summary: String,
     participants: Vec<OpenParticipantView>,
     payment_methods: Vec<PublicPaymentMethod>,
     selected_key: String,
@@ -200,6 +203,7 @@ pub async fn open(
                 name: p.name,
                 is_self: p.is_self,
                 amount_due: p.amount_due,
+                discount_note: p.discount_note,
                 status,
                 items: p.items,
             }
@@ -225,6 +229,8 @@ pub async fn open(
         title: snapshot.title,
         note: snapshot.note,
         total_amount: snapshot.total_amount,
+        gross_total: snapshot.gross_total,
+        coupon_summary: snapshot.coupon_summary,
         participants,
         payment_methods: snapshot.payment_methods,
         selected_key,

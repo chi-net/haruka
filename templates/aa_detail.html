@@ -12,9 +12,11 @@
       {% endif %}
     </div>
     <p class="text-xs text-gray-500 mt-1">
-      总计 <span class="font-mono font-medium text-gray-700">{{ total_amount }}</span> · 创建于 <time data-utc-time="{{ created_at }}">{{ created_at }}</time>
+      实付总计 <span class="font-mono font-medium text-gray-700">{{ total_amount }}</span>{% if !gross_total.is_empty() %}（原价 <span class="font-mono">{{ gross_total }}</span>）{% endif %} · 创建于 <time data-utc-time="{{ created_at }}">{{ created_at }}</time>
       {% if !payment_method_names.is_empty() %} · 收款方式：{% for pm in payment_method_names %}{% if !loop.first %}、{% endif %}{{ pm }}{% endfor %}{% endif %}
     </p>
+    {% if !coupon_summary.is_empty() %}<p class="text-xs text-green-700 mt-1">{{ coupon_summary }}</p>{% endif %}
+    {% if manual_totals_enabled %}<p class="text-xs text-blue-700 mt-1">已启用手动指定每人总应付金额。</p>{% endif %}
     {% if !note.is_empty() %}<p class="text-xs text-gray-600 mt-1">{{ note }}</p>{% endif %}
   </div>
   <div class="flex flex-wrap items-center gap-2 text-sm">
@@ -77,6 +79,9 @@
             <span class="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600">待付款</span>
             {% endif %}
           </div>
+          {% if !p.discount_note.is_empty() %}
+          <p class="text-xs text-gray-500 mt-1">{{ p.discount_note }}</p>
+          {% endif %}
           {% if !p.is_self && require_password && !p.password.is_empty() %}
           <p class="text-xs text-gray-500 mt-1">查看密码：<code class="font-mono text-gray-700 bg-gray-50 px-1.5 py-0.5 rounded border border-gray-200">{{ p.password }}</code></p>
           {% endif %}

@@ -1,0 +1,874 @@
+{% extends "base.html" %}
+{% block title %}买单助手 - AA 结算 - Haruka{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+  <div>
+    <h1 class="text-xl font-bold">买单助手</h1>
+    <p class="text-xs text-gray-500 mt-1">把一顿饭拆成小菜（AA 或归某人独享），算清代金券实付/抵扣与每人应付，确认买单时自动在 Haruka 扣款并生成 AA 收款单。</p>
+  </div>
+  <div class="flex items-center gap-3 text-sm">
+    <a href="/aa/payment-methods" class="text-gray-600 hover:underline">收款方式</a>
+    <a href="/aa" class="text-blue-600 hover:underline">返回 AA 结算</a>
+  </div>
+</div>
+
+<form id="co-form" method="post" action="/aa/checkout" class="space-y-4">
+  <input type="hidden" id="co-payload-json" name="payload_json" value="">
+
+  <!-- 1. 买单信息 & 参与人 -->
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-3">
+    <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+      <div class="sm:col-span-6">
+        <label for="co-title" class="block text-xs text-gray-500 mb-1">买单名称</label>
+        <input id="co-title" type="text" required maxlength="100" placeholder="例如：海底捞聚餐、烧烤夜宵" class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm">
+      </div>
+      <div class="sm:col-span-3">
+        <label for="co-currency" class="block text-xs text-gray-500 mb-1">结算币种</label>
+        <select id="co-currency" class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm bg-white">
+          {% for c in currencies %}
+          <option value="{{ c.code }}">{{ c.code }} · {{ c.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="sm:col-span-3">
+        <label for="co-note" class="block text-xs text-gray-500 mb-1">公开页说明（可选）</label>
+        <input id="co-note" type="text" maxlength="1000" placeholder="如：按实付折算" class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm">
+      </div>
+    </div>
+
+    <div class="pt-2 border-t border-gray-100 space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs font-semibold text-gray-700">一起吃饭/分摊的人</span>
+        <button type="button" id="co-add-person" class="border border-gray-300 text-gray-700 text-xs px-2.5 py-1 rounded hover:bg-gray-50">+ 添加参与人</button>
+      </div>
+      <div id="co-participants" class="flex flex-wrap gap-2"></div>
+    </div>
+  </section>
+
+  <!-- 2. 小菜 / 费用拆单 -->
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h2 class="text-sm font-semibold">小菜 / 消费拆单</h2>
+        <p class="text-xs text-gray-500 mt-0.5">每道菜点「全员 AA」或点具体人名（单选即该人独享，多选即几人均摊）；在金额框按回车可快速加下一道菜。</p>
+      </div>
+      <button type="button" id="co-add-dish" class="border border-blue-300 text-blue-700 bg-blue-50 text-xs px-3 py-1.5 rounded hover:bg-blue-100">+ 添加小菜</button>
+    </div>
+    <div id="co-dishes" class="space-y-2.5"></div>
+  </section>
+
+  <!-- 3. 用券 / 团购券 / 满减折算 -->
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h2 class="text-sm font-semibold">代金券 / 团购券 / 满减（可选）</h2>
+        <p class="text-xs text-gray-500 mt-0.5">填「买券实付」和「抵扣面额」（如花 79 抵 100；免费满减券实付填 0），系统自动算门店尾款并按原价占比分摊净优惠。</p>
+      </div>
+      <button type="button" id="co-add-coupon" class="border border-gray-300 text-gray-700 text-xs px-2.5 py-1 rounded hover:bg-gray-50">+ 添加券</button>
+    </div>
+    <div id="co-coupons" class="space-y-2"></div>
+
+    <!-- 实时四宫格算账条 -->
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 text-center">
+      <div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
+        <div class="text-[11px] text-gray-500">菜单原价合计</div>
+        <div id="co-stat-gross" class="font-mono text-sm font-semibold mt-0.5">0.00</div>
+      </div>
+      <div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
+        <div class="text-[11px] text-gray-500">用券抵扣 / 买券花</div>
+        <div id="co-stat-coupon" class="font-mono text-xs font-medium text-green-700 mt-1">未使用</div>
+      </div>
+      <div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
+        <div class="text-[11px] text-gray-500">门店需付尾款</div>
+        <div id="co-stat-store" class="font-mono text-sm font-semibold mt-0.5">0.00</div>
+      </div>
+      <div class="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2">
+        <div class="text-[11px] text-blue-700">实际总支出</div>
+        <div id="co-stat-final" class="font-mono text-sm font-bold text-blue-700 mt-0.5">0.00</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. 每人应付 & 手动填写覆盖 -->
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-3">
+        <h2 class="text-sm font-semibold">每人应付金额</h2>
+        <label class="inline-flex items-center gap-1.5 text-xs text-blue-700 cursor-pointer">
+          <input id="co-manual-toggle" type="checkbox"> 手动填写每人总应付
+        </label>
+        <button type="button" id="co-manual-fill-self" hidden class="text-xs text-blue-600 hover:underline">把差额补给本人</button>
+      </div>
+      <span id="co-savings-badge" hidden class="rounded bg-green-50 border border-green-200 px-2 py-0.5 text-xs text-green-700"></span>
+    </div>
+    <p id="co-manual-diff" hidden class="text-xs text-amber-700"></p>
+    <div id="co-summary-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"></div>
+  </section>
+
+  <!-- 5. 买单扣款与 AA 收款链接 -->
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-4">
+    <h2 class="text-sm font-semibold">在 Haruka 中买单扣款 & 生成 AA 结算单</h2>
+
+    <div class="flex flex-wrap gap-4 text-xs text-gray-700">
+      <label class="inline-flex items-center gap-1.5 cursor-pointer">
+        <input type="radio" name="pay_mode" value="single" checked> 合并一笔扣款（扣实付总额）
+      </label>
+      <label class="inline-flex items-center gap-1.5 cursor-pointer">
+        <input type="radio" name="pay_mode" value="split_coupon"> 买券与门店尾款分开记账
+      </label>
+      <label class="inline-flex items-center gap-1.5 cursor-pointer">
+        <input type="radio" name="pay_mode" value="none"> 仅生成 AA 结算单（暂不扣款）
+      </label>
+    </div>
+
+    <div id="co-pay-fields" class="space-y-3 rounded-lg border border-gray-200 bg-gray-50 p-3.5">
+      <!-- 合并一笔 -->
+      <div id="co-pay-single" class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div>
+          <label for="co-pay-account" class="block text-xs text-gray-500 mb-1">扣款账户</label>
+          <select id="co-pay-account" name="pay_account_id" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm bg-white">
+            {% for acc in accounts %}
+            <option value="{{ acc.id }}" data-currency="{{ acc.currency }}">{{ acc.name }}（{{ acc.currency }}）</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="sm:col-span-2 flex items-end text-xs text-gray-500 pb-1.5">
+          将自动创建 1 笔 <span class="font-medium text-gray-700 mx-1">支出(AA)</span> 账单，朋友确认付款后自动抵消。
+        </div>
+      </div>
+
+      <!-- 券和尾款分开 -->
+      <div id="co-pay-split" hidden class="space-y-2.5">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-xs text-gray-500 mb-1">买券实付记账方式</label>
+            <select id="co-coupon-pay-mode" name="coupon_pay_mode" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm bg-white">
+              <option value="new">本次一起扣款（选买券账户）</option>
+              <option value="existing">之前已记过买券支出（关联已有账单）</option>
+              <option value="skip">暂不记录买券支出</option>
+            </select>
+          </div>
+          <div id="co-coupon-acc-wrap">
+            <label for="co-coupon-account" class="block text-xs text-gray-500 mb-1">买券扣款账户</label>
+            <select id="co-coupon-account" name="coupon_account_id" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm bg-white">
+              {% for acc in accounts %}
+              <option value="{{ acc.id }}" data-currency="{{ acc.currency }}">{{ acc.name }}（{{ acc.currency }}）</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div id="co-coupon-existing-wrap" hidden>
+            <label for="co-coupon-existing" class="block text-xs text-gray-500 mb-1">关联已有买券支出</label>
+            <select id="co-coupon-existing" name="existing_coupon_bill_id" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-xs bg-white">
+              <option value="">请选择已有支出…</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label for="co-store-account" class="block text-xs text-gray-500 mb-1">门店尾款扣款账户（尾款 &gt; 0 时扣款）</label>
+            <select id="co-store-account" name="store_account_id" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm bg-white">
+              {% for acc in accounts %}
+              <option value="{{ acc.id }}" data-currency="{{ acc.currency }}">{{ acc.name }}（{{ acc.currency }}）</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- 公共：分类、时间、账单备注 -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-gray-200">
+        <div>
+          <label for="co-category" class="block text-xs text-gray-500 mb-1">支出分类</label>
+          <select id="co-category" name="category_id" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm bg-white">
+            {% for cat in expense_categories %}
+            <option value="{{ cat.id }}" {% if cat.id == default_category_id %}selected{% endif %}>{{ cat.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div data-utc-field>
+          <label for="co-happened-at" class="block text-xs text-gray-500 mb-1">买单时间</label>
+          <input id="co-happened-at" type="datetime-local" data-utc-picker data-utc-value="{{ default_happened_at }}" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm bg-white">
+          <input type="hidden" data-utc-target name="happened_at" value="{{ default_happened_at }}">
+        </div>
+        <div>
+          <label for="co-bill-note" class="block text-xs text-gray-500 mb-1">账单备注（留空自动生成）</label>
+          <input id="co-bill-note" name="bill_note" type="text" placeholder="留空则自动带入标题与用券信息" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm bg-white">
+        </div>
+      </div>
+    </div>
+
+    <!-- 公开收款链接 & 收款方式 -->
+    <div class="space-y-2.5 pt-1">
+      <div class="flex flex-wrap items-center gap-4 text-xs text-gray-600">
+        <label class="inline-flex items-center gap-1.5 cursor-pointer">
+          <input id="co-share-enabled" type="checkbox" name="share_enabled" value="true" checked>
+          生成公开收款链接（整单共用一个链接）
+        </label>
+        <label class="inline-flex items-center gap-1.5 cursor-pointer">
+          <input id="co-require-pwd" type="checkbox">
+          按人密码查看（关闭则为免密点选「我是谁」）
+        </label>
+        <div data-utc-field class="inline-flex items-center gap-1.5">
+          <span>有效期</span>
+          <input type="datetime-local" data-utc-picker data-utc-value="{{ default_expires_at }}" class="border border-gray-300 rounded px-2 py-1 text-xs">
+          <input type="hidden" data-utc-target name="expires_at" value="{{ default_expires_at }}">
+        </div>
+      </div>
+      <div>
+        <div class="text-xs text-gray-500 mb-1.5">展示给朋友的收款方式：</div>
+        <div id="co-payment-methods" class="flex flex-wrap gap-2"></div>
+      </div>
+    </div>
+
+    <p id="co-error" hidden class="text-xs text-red-600"></p>
+    <div class="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-gray-100">
+      <a href="/aa" class="text-sm text-gray-600 hover:underline">取消</a>
+      <button id="co-submit-btn" type="submit" class="bg-blue-600 text-white text-sm font-medium px-5 py-2 rounded hover:bg-blue-700">确认买单并生成 AA</button>
+    </div>
+  </section>
+</form>
+
+<script id="co-initial-payload" type="application/json">{{ initial_payload_json|safe }}</script>
+<script id="co-payment-methods-data" type="application/json">{{ payment_methods_json|safe }}</script>
+<script id="co-recent-expenses-data" type="application/json">{{ recent_expenses_json|safe }}</script>
+<script>
+(() => {
+  const state = JSON.parse(document.getElementById('co-initial-payload').textContent);
+  const paymentMethods = JSON.parse(document.getElementById('co-payment-methods-data').textContent);
+  const recentExpenses = JSON.parse(document.getElementById('co-recent-expenses-data').textContent);
+
+  const form = document.getElementById('co-form');
+  const titleInput = document.getElementById('co-title');
+  const currencySelect = document.getElementById('co-currency');
+  const noteInput = document.getElementById('co-note');
+  const participantsEl = document.getElementById('co-participants');
+  const dishesEl = document.getElementById('co-dishes');
+  const couponsEl = document.getElementById('co-coupons');
+  const pmEl = document.getElementById('co-payment-methods');
+  const statGross = document.getElementById('co-stat-gross');
+  const statCoupon = document.getElementById('co-stat-coupon');
+  const statStore = document.getElementById('co-stat-store');
+  const statFinal = document.getElementById('co-stat-final');
+  const savingsBadge = document.getElementById('co-savings-badge');
+  const manualToggle = document.getElementById('co-manual-toggle');
+  const manualFillSelfBtn = document.getElementById('co-manual-fill-self');
+  const manualDiffEl = document.getElementById('co-manual-diff');
+  const summaryGrid = document.getElementById('co-summary-grid');
+  const requirePwd = document.getElementById('co-require-pwd');
+  const errorEl = document.getElementById('co-error');
+  const submitBtn = document.getElementById('co-submit-btn');
+
+  const payFields = document.getElementById('co-pay-fields');
+  const paySingle = document.getElementById('co-pay-single');
+  const paySplit = document.getElementById('co-pay-split');
+  const couponPayMode = document.getElementById('co-coupon-pay-mode');
+  const couponAccWrap = document.getElementById('co-coupon-acc-wrap');
+  const couponExistingWrap = document.getElementById('co-coupon-existing-wrap');
+  const couponExistingSelect = document.getElementById('co-coupon-existing');
+
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmtCents = (c) => (c / 100).toFixed(2);
+  const fmtMoney = (c, curr) => `${curr} ${fmtCents(c)}`;
+  const parseCents = (v) => {
+    const t = String(v ?? '').trim();
+    if (!t) return 0;
+    const n = Number(t);
+    if (!Number.isFinite(n) || n < 0) return NaN;
+    return Math.round(n * 100);
+  };
+  const randomCode = () => {
+    const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const arr = new Uint8Array(6);
+    crypto.getRandomValues(arr);
+    return Array.from(arr, b => chars[b % chars.length]).join('');
+  };
+  const nextKey = (prefix, existing) => {
+    let i = existing.length + 1;
+    const set = new Set(existing);
+    while (set.has(`${prefix}${i}`)) i += 1;
+    return `${prefix}${i}`;
+  };
+
+  recentExpenses.forEach(exp => {
+    const opt = document.createElement('option');
+    opt.value = String(exp.id);
+    opt.textContent = `${exp.happened_at.slice(5, 16).replace('T', ' ')} · ${exp.amount_display} · ${exp.title}`;
+    couponExistingSelect.appendChild(opt);
+  });
+
+  currencySelect.value = state.settle_currency || 'CNY';
+
+  const computeDishShares = (item) => {
+    const cents = item.settled_cents || 0;
+    const validKeys = (item.participant_keys || []).filter(k => state.participants.some(p => p.key === k));
+    const map = {};
+    if (!validKeys.length || cents <= 0) return { cents, shares: map, customSum: 0 };
+    if (item.split_mode === 'custom') {
+      let sum = 0;
+      validKeys.forEach(k => {
+        const c = Math.max(0, Number((item.custom_amounts || {})[k] || 0));
+        map[k] = c;
+        sum += c;
+      });
+      return { cents, shares: map, customSum: sum };
+    }
+    const base = Math.floor(cents / validKeys.length);
+    let rem = cents % validKeys.length;
+    const selfP = state.participants.find(p => p.is_self);
+    const order = [...validKeys];
+    if (selfP) {
+      const idx = order.indexOf(selfP.key);
+      if (idx > 0) {
+        order.splice(idx, 1);
+        order.unshift(selfP.key);
+      }
+    }
+    order.forEach(k => {
+      map[k] = base + (rem > 0 ? 1 : 0);
+      if (rem > 0) rem -= 1;
+    });
+    return { cents, shares: map, customSum: cents };
+  };
+
+  const computeSummary = () => {
+    const grossByKey = {};
+    const counts = {};
+    state.participants.forEach(p => { grossByKey[p.key] = 0; counts[p.key] = 0; });
+    let grossTotal = 0;
+    state.items.forEach(item => {
+      const { cents, shares } = computeDishShares(item);
+      if (cents > 0) grossTotal += cents;
+      Object.entries(shares).forEach(([k, c]) => {
+        if (k in grossByKey) {
+          grossByKey[k] += c;
+          counts[k] += 1;
+        }
+      });
+    });
+    let couponCost = 0;
+    let couponValue = 0;
+    state.coupons.forEach(c => {
+      const qty = Math.max(1, Number(c.count || 1));
+      couponCost += Math.max(0, Number(c.cost_cents || 0)) * qty;
+      couponValue += Math.max(0, Number(c.value_cents || 0)) * qty;
+    });
+    const storeCash = Math.max(0, grossTotal - couponValue);
+    const finalTotal = state.coupons.length > 0 ? (storeCash + couponCost) : grossTotal;
+
+    const autoTotals = { ...grossByKey };
+    if (state.coupons.length > 0 && finalTotal !== grossTotal && grossTotal > 0) {
+      const weighted = state.participants.filter(p => (grossByKey[p.key] || 0) > 0);
+      const selfIdx = weighted.findIndex(p => p.is_self);
+      if (selfIdx >= 0 && selfIdx !== weighted.length - 1) {
+        const [selfP] = weighted.splice(selfIdx, 1);
+        weighted.push(selfP);
+      }
+      const weightSum = weighted.reduce((acc, p) => acc + grossByKey[p.key], 0);
+      let allocated = 0;
+      weighted.forEach((p, idx) => {
+        const amt = idx === weighted.length - 1
+          ? Math.max(0, finalTotal - allocated)
+          : Math.min(finalTotal - allocated, Math.round((finalTotal * grossByKey[p.key]) / weightSum));
+        allocated += amt;
+        autoTotals[p.key] = amt;
+      });
+    }
+    return { grossTotal, couponCost, couponValue, storeCash, finalTotal, grossByKey, autoTotals, counts };
+  };
+
+  const renderParticipants = () => {
+    participantsEl.innerHTML = state.participants.map((p, idx) => `
+      <div class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 px-2.5 py-1.5">
+        <input type="text" data-p-name="${idx}" value="${esc(p.name)}" maxlength="40" placeholder="昵称" class="w-24 border border-gray-300 rounded px-2 py-0.5 text-xs">
+        <label class="inline-flex items-center gap-1 text-[11px] text-gray-500 cursor-pointer">
+          <input type="radio" name="co-self" data-p-self="${idx}" ${p.is_self ? 'checked' : ''}>本人
+        </label>
+        ${!p.is_self && state.require_password ? `<input type="text" data-p-pwd="${idx}" value="${esc(p.password || '')}" maxlength="40" placeholder="密码" class="w-20 border border-gray-300 rounded px-1.5 py-0.5 text-[11px] font-mono">` : ''}
+        ${state.participants.length > 2 ? `<button type="button" data-p-del="${idx}" class="text-xs text-red-600 hover:underline">×</button>` : ''}
+      </div>
+    `).join('');
+
+    participantsEl.querySelectorAll('input[data-p-name]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        state.participants[Number(inp.dataset.pName)].name = inp.value;
+        renderDishes();
+        renderSummary();
+      });
+    });
+    participantsEl.querySelectorAll('input[data-p-self]').forEach(rad => {
+      rad.addEventListener('change', () => {
+        const idx = Number(rad.dataset.pSelf);
+        state.participants.forEach((p, i) => {
+          p.is_self = i === idx;
+          if (!p.is_self && !p.password) p.password = randomCode();
+        });
+        renderParticipants();
+        renderDishes();
+        renderSummary();
+      });
+    });
+    participantsEl.querySelectorAll('input[data-p-pwd]').forEach(inp => {
+      inp.addEventListener('input', () => { state.participants[Number(inp.dataset.pPwd)].password = inp.value; });
+    });
+    participantsEl.querySelectorAll('button[data-p-del]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.pDel);
+        const removed = state.participants[idx];
+        state.participants.splice(idx, 1);
+        state.items.forEach(item => {
+          item.participant_keys = item.participant_keys.filter(k => k !== removed.key);
+          if (item.custom_amounts) delete item.custom_amounts[removed.key];
+        });
+        renderParticipants();
+        renderDishes();
+        renderSummary();
+      });
+    });
+  };
+
+  const renderDishes = () => {
+    dishesEl.innerHTML = state.items.map((item, idx) => {
+      const { cents, shares, customSum } = computeDishShares(item);
+      const isAll = item.participant_keys.length === state.participants.length && item.split_mode !== 'custom';
+      const soloKey = item.participant_keys.length === 1 && item.split_mode !== 'custom' ? item.participant_keys[0] : '';
+      const soloName = soloKey ? (state.participants.find(p => p.key === soloKey)?.name || '') : '';
+      const statusLabel = item.split_mode === 'custom'
+        ? '自定义'
+        : (soloKey ? `${soloName} 独享` : `${item.participant_keys.length} 人 AA`);
+
+      const chips = state.participants.map(p => {
+        const active = item.participant_keys.includes(p.key);
+        const s = active && shares[p.key] !== undefined ? ` ${fmtCents(shares[p.key])}` : '';
+        return `<button type="button" data-d-toggle="${idx}" data-key="${esc(p.key)}" class="rounded border px-2 py-0.5 text-xs ${active ? 'border-blue-500 bg-blue-50 text-blue-700 font-medium' : 'border-gray-300 text-gray-500 hover:bg-gray-50'}">${esc(p.name || '未命名')}${s}</button>`;
+      }).join('');
+
+      const soloOpts = state.participants.map(p => `<option value="${esc(p.key)}" ${soloKey === p.key ? 'selected' : ''}>独享：${esc(p.name)}</option>`).join('');
+
+      const customArea = item.split_mode === 'custom'
+        ? `<div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-gray-100">
+            ${item.participant_keys.map(k => {
+              const p = state.participants.find(x => x.key === k);
+              if (!p) return '';
+              return `<div>
+                <label class="block text-[11px] text-gray-500">${esc(p.name)}</label>
+                <input type="number" step="0.01" min="0" data-d-custom="${idx}" data-key="${esc(k)}" value="${fmtCents((item.custom_amounts || {})[k] || 0)}" class="w-full border border-gray-300 rounded px-2 py-1 text-xs font-mono">
+              </div>`;
+            }).join('')}
+          </div>
+          ${cents > 0 && customSum !== cents ? `<p class="text-xs text-red-600">自定义合计 ${fmtMoney(customSum, state.settle_currency)} ≠ 菜品原价 ${fmtMoney(cents, state.settle_currency)}</p>` : ''}`
+        : '';
+
+      return `<div class="rounded-lg border border-gray-200 p-3 space-y-2">
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+          <div class="sm:col-span-5">
+            <input type="text" data-d-title="${idx}" value="${esc(item.title)}" maxlength="100" placeholder="小菜 / 项目名（如：锅底、毛肚、可乐）" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm">
+          </div>
+          <div class="sm:col-span-3">
+            <input type="number" step="0.01" min="0.01" data-d-price="${idx}" value="${item.original_cents > 0 ? fmtCents(item.original_cents) : ''}" placeholder="原价（${state.settle_currency}）" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-sm font-mono">
+          </div>
+          <div class="sm:col-span-4 flex flex-wrap items-center justify-end gap-1.5">
+            <span class="rounded bg-gray-100 px-2 py-0.5 text-[11px] text-gray-600">${esc(statusLabel)}</span>
+            <button type="button" data-d-all="${idx}" class="rounded border px-2 py-1 text-xs ${isAll ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-gray-300 text-gray-600 hover:bg-gray-50'}">全员AA</button>
+            <select data-d-quick="${idx}" aria-label="快捷归属" class="border border-gray-300 rounded px-1.5 py-1 text-xs bg-white">
+              <option value="">归属…</option>
+              ${soloOpts}
+              <option value="__custom" ${item.split_mode === 'custom' ? 'selected' : ''}>自定义金额</option>
+            </select>
+            ${state.items.length > 1 ? `<button type="button" data-d-del="${idx}" class="text-xs text-red-600 hover:underline px-1">删</button>` : ''}
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-[11px] text-gray-400">分摊：</span>
+          ${chips}
+        </div>
+        ${customArea}
+      </div>`;
+    }).join('');
+
+    dishesEl.querySelectorAll('input[data-d-title]').forEach(inp => {
+      inp.addEventListener('input', () => { state.items[Number(inp.dataset.dTitle)].title = inp.value; });
+    });
+    dishesEl.querySelectorAll('input[data-d-price]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const it = state.items[Number(inp.dataset.dPrice)];
+        const c = parseCents(inp.value);
+        it.original_cents = Number.isNaN(c) ? 0 : c;
+        it.settled_cents = it.original_cents;
+        renderSummary();
+      });
+      inp.addEventListener('blur', () => renderDishes());
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          addDish(true);
+        }
+      });
+    });
+    dishesEl.querySelectorAll('button[data-d-toggle]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const it = state.items[Number(btn.dataset.dToggle)];
+        const key = btn.dataset.key;
+        const set = new Set(it.participant_keys);
+        if (set.has(key)) set.delete(key); else set.add(key);
+        it.participant_keys = state.participants.map(p => p.key).filter(k => set.has(k));
+        renderDishes();
+        renderSummary();
+      });
+    });
+    dishesEl.querySelectorAll('button[data-d-all]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const it = state.items[Number(btn.dataset.dAll)];
+        it.split_mode = 'equal';
+        it.participant_keys = state.participants.map(p => p.key);
+        renderDishes();
+        renderSummary();
+      });
+    });
+    dishesEl.querySelectorAll('select[data-d-quick]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const it = state.items[Number(sel.dataset.dQuick)];
+        const v = sel.value;
+        if (!v) return;
+        if (v === '__custom') {
+          const { shares } = computeDishShares(it);
+          it.custom_amounts = { ...shares };
+          it.split_mode = 'custom';
+        } else {
+          it.split_mode = 'equal';
+          it.participant_keys = [v];
+        }
+        renderDishes();
+        renderSummary();
+      });
+    });
+    dishesEl.querySelectorAll('input[data-d-custom]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const it = state.items[Number(inp.dataset.dCustom)];
+        it.custom_amounts = it.custom_amounts || {};
+        const c = parseCents(inp.value);
+        it.custom_amounts[inp.dataset.key] = Number.isNaN(c) ? 0 : c;
+        renderSummary();
+      });
+      inp.addEventListener('blur', () => renderDishes());
+    });
+    dishesEl.querySelectorAll('button[data-d-del]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.items.splice(Number(btn.dataset.dDel), 1);
+        renderDishes();
+        renderSummary();
+      });
+    });
+  };
+
+  const renderCoupons = () => {
+    couponsEl.innerHTML = state.coupons.map((c, idx) => `
+      <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end rounded border border-gray-200 p-2.5">
+        <div class="sm:col-span-4">
+          <label class="block text-[11px] text-gray-500 mb-0.5">券名称（可选）</label>
+          <input type="text" data-c-name="${idx}" value="${esc(c.name || '')}" maxlength="40" placeholder="如：美团 79 抵 100" class="w-full border border-gray-300 rounded px-2 py-1 text-xs">
+        </div>
+        <div class="sm:col-span-3">
+          <label class="block text-[11px] text-gray-500 mb-0.5">买券实付（${state.settle_currency}）</label>
+          <input type="number" step="0.01" min="0" data-c-cost="${idx}" value="${fmtCents(c.cost_cents || 0)}" class="w-full border border-gray-300 rounded px-2 py-1 text-xs font-mono">
+        </div>
+        <div class="sm:col-span-3">
+          <label class="block text-[11px] text-gray-500 mb-0.5">抵扣面额（${state.settle_currency}）</label>
+          <input type="number" step="0.01" min="0.01" data-c-val="${idx}" value="${c.value_cents > 0 ? fmtCents(c.value_cents) : ''}" placeholder="100.00" class="w-full border border-gray-300 rounded px-2 py-1 text-xs font-mono">
+        </div>
+        <div class="sm:col-span-2 flex items-center gap-2">
+          <div class="flex-1">
+            <label class="block text-[11px] text-gray-500 mb-0.5">张数</label>
+            <input type="number" min="1" max="100" data-c-qty="${idx}" value="${c.count || 1}" class="w-full border border-gray-300 rounded px-2 py-1 text-xs font-mono">
+          </div>
+          <button type="button" data-c-del="${idx}" class="text-xs text-red-600 hover:underline mt-4">删</button>
+        </div>
+      </div>
+    `).join('');
+    couponsEl.querySelectorAll('input[data-c-name]').forEach(inp => {
+      inp.addEventListener('input', () => { state.coupons[Number(inp.dataset.cName)].name = inp.value; });
+    });
+    couponsEl.querySelectorAll('input[data-c-cost]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const c = parseCents(inp.value);
+        state.coupons[Number(inp.dataset.cCost)].cost_cents = Number.isNaN(c) ? 0 : c;
+        renderSummary();
+      });
+    });
+    couponsEl.querySelectorAll('input[data-c-val]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const c = parseCents(inp.value);
+        state.coupons[Number(inp.dataset.cVal)].value_cents = Number.isNaN(c) ? 0 : c;
+        renderSummary();
+      });
+    });
+    couponsEl.querySelectorAll('input[data-c-qty]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        state.coupons[Number(inp.dataset.cQty)].count = Math.max(1, parseInt(inp.value || '1', 10) || 1);
+        renderSummary();
+      });
+    });
+    couponsEl.querySelectorAll('button[data-c-del]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.coupons.splice(Number(btn.dataset.cDel), 1);
+        renderCoupons();
+        renderSummary();
+      });
+    });
+  };
+
+  const renderPaymentMethods = () => {
+    if (!paymentMethods.length) {
+      pmEl.innerHTML = '<span class="text-xs text-gray-500">暂未配置收款方式，可先买单后再去配置。</span>';
+      return;
+    }
+    const selected = new Set(state.payment_method_ids || []);
+    pmEl.innerHTML = paymentMethods.map(m => {
+      const checked = selected.has(m.id);
+      return `<label class="inline-flex items-center gap-1.5 rounded border ${checked ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-gray-300 text-gray-700'} px-2.5 py-1 text-xs cursor-pointer">
+        <input type="checkbox" data-pm="${m.id}" ${checked ? 'checked' : ''}>
+        <span>${esc(m.name)}</span>
+      </label>`;
+    }).join('');
+    pmEl.querySelectorAll('input[data-pm]').forEach(cb => {
+      cb.addEventListener('change', () => {
+        const id = Number(cb.dataset.pm);
+        const set = new Set(state.payment_method_ids || []);
+        if (cb.checked) set.add(id); else set.delete(id);
+        state.payment_method_ids = Array.from(set);
+        renderPaymentMethods();
+      });
+    });
+  };
+
+  const renderSummary = () => {
+    const info = computeSummary();
+    statGross.textContent = fmtMoney(info.grossTotal, state.settle_currency);
+    statStore.textContent = fmtMoney(info.storeCash, state.settle_currency);
+    statFinal.textContent = fmtMoney(info.finalTotal, state.settle_currency);
+    if (state.coupons.length > 0) {
+      statCoupon.textContent = `抵 ${fmtCents(info.couponValue)} / 花 ${fmtCents(info.couponCost)}`;
+      const saved = info.grossTotal - info.finalTotal;
+      if (saved > 0) {
+        savingsBadge.textContent = `用券净省 ${fmtMoney(saved, state.settle_currency)}`;
+        savingsBadge.hidden = false;
+      } else {
+        savingsBadge.hidden = true;
+      }
+    } else {
+      statCoupon.textContent = '未使用';
+      savingsBadge.hidden = true;
+    }
+
+    manualFillSelfBtn.hidden = !state.manual_totals_enabled;
+    if (state.manual_totals_enabled) {
+      let s = 0;
+      state.participants.forEach(p => {
+        if (state.manual_totals[p.key] === undefined) state.manual_totals[p.key] = info.autoTotals[p.key] || 0;
+        s += Number(state.manual_totals[p.key] || 0);
+      });
+      const diff = info.finalTotal - s;
+      if (diff !== 0) {
+        manualDiffEl.textContent = `手动应付合计 ${fmtMoney(s, state.settle_currency)}，与实际总支出相差 ${diff > 0 ? '+' : '-'}${fmtMoney(Math.abs(diff), state.settle_currency)}`;
+        manualDiffEl.hidden = false;
+      } else {
+        manualDiffEl.hidden = true;
+      }
+    } else {
+      manualDiffEl.hidden = true;
+    }
+
+    summaryGrid.innerHTML = state.participants.map(p => {
+      const gross = info.grossByKey[p.key] || 0;
+      const amt = state.manual_totals_enabled ? (state.manual_totals[p.key] || 0) : (info.autoTotals[p.key] || 0);
+      const badge = p.is_self
+        ? '<span class="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600">本人承担</span>'
+        : '<span class="rounded bg-blue-50 px-1.5 py-0.5 text-[11px] text-blue-700">应收</span>';
+      const sub = gross !== amt ? `原价小计 ${fmtMoney(gross, state.settle_currency)}` : `参与 ${info.counts[p.key] || 0} 道菜`;
+      if (state.manual_totals_enabled) {
+        return `<div class="rounded border border-blue-200 px-3 py-2 flex items-center justify-between gap-2">
+          <div>
+            <div class="text-sm font-medium">${esc(p.name || '未命名')} ${badge}</div>
+            <div class="text-[11px] text-gray-500">${sub}</div>
+          </div>
+          <input type="number" step="0.01" min="0" data-manual="${esc(p.key)}" value="${fmtCents(amt)}" class="w-24 border border-gray-300 rounded px-2 py-1 text-right font-mono text-sm">
+        </div>`;
+      }
+      return `<div class="rounded border border-gray-200 px-3 py-2 flex items-center justify-between gap-2">
+        <div>
+          <div class="text-sm font-medium">${esc(p.name || '未命名')} ${badge}</div>
+          <div class="text-[11px] text-gray-500">${sub}</div>
+        </div>
+        <div class="font-mono text-sm font-semibold">${fmtMoney(amt, state.settle_currency)}</div>
+      </div>`;
+    }).join('');
+
+    if (state.manual_totals_enabled) {
+      summaryGrid.querySelectorAll('input[data-manual]').forEach(inp => {
+        inp.addEventListener('input', () => {
+          const c = parseCents(inp.value);
+          state.manual_totals[inp.dataset.manual] = Number.isNaN(c) ? 0 : c;
+          const s = state.participants.reduce((acc, p) => acc + Number(state.manual_totals[p.key] || 0), 0);
+          const diff = info.finalTotal - s;
+          if (diff !== 0) {
+            manualDiffEl.textContent = `手动应付合计 ${fmtMoney(s, state.settle_currency)}，与实际总支出相差 ${diff > 0 ? '+' : '-'}${fmtMoney(Math.abs(diff), state.settle_currency)}`;
+            manualDiffEl.hidden = false;
+          } else {
+            manualDiffEl.hidden = true;
+          }
+        });
+      });
+    }
+  };
+
+  const addDish = (focusNew = false) => {
+    const key = nextKey('i', state.items.map(i => i.key));
+    state.items.push({
+      key,
+      bill_id: null,
+      title: '',
+      original_currency: state.settle_currency,
+      original_cents: 0,
+      settled_cents: 0,
+      fx_note: '',
+      adjustment_cents: 0,
+      split_mode: 'equal',
+      participant_keys: state.participants.map(p => p.key),
+      custom_amounts: {},
+    });
+    renderDishes();
+    renderSummary();
+    if (focusNew) {
+      const inputs = dishesEl.querySelectorAll('input[data-d-title]');
+      inputs[inputs.length - 1]?.focus();
+    }
+  };
+
+  const syncPayModeUI = () => {
+    const mode = form.querySelector('input[name="pay_mode"]:checked')?.value || 'single';
+    payFields.hidden = mode === 'none';
+    paySingle.hidden = mode !== 'single';
+    paySplit.hidden = mode !== 'split_coupon';
+    submitBtn.textContent = mode === 'none' ? '生成 AA 结算单' : '确认买单并生成 AA';
+  };
+  const syncCouponPayUI = () => {
+    const cm = couponPayMode.value;
+    couponAccWrap.hidden = cm !== 'new';
+    couponExistingWrap.hidden = cm !== 'existing';
+  };
+
+  form.querySelectorAll('input[name="pay_mode"]').forEach(r => r.addEventListener('change', syncPayModeUI));
+  couponPayMode.addEventListener('change', syncCouponPayUI);
+  syncPayModeUI();
+  syncCouponPayUI();
+
+  titleInput.addEventListener('input', () => { state.title = titleInput.value; });
+  noteInput.addEventListener('input', () => { state.note = noteInput.value; });
+  currencySelect.addEventListener('change', () => {
+    state.settle_currency = currencySelect.value;
+    state.items.forEach(it => { it.original_currency = state.settle_currency; });
+    renderDishes();
+    renderCoupons();
+    renderSummary();
+  });
+  requirePwd.addEventListener('change', () => {
+    state.require_password = requirePwd.checked;
+    if (state.require_password) {
+      state.participants.forEach(p => { if (!p.is_self && !p.password) p.password = randomCode(); });
+    }
+    renderParticipants();
+  });
+
+  document.getElementById('co-add-person').addEventListener('click', () => {
+    const key = nextKey('p', state.participants.map(p => p.key));
+    const n = state.participants.filter(p => !p.is_self).length + 1;
+    state.participants.push({ key, name: `朋友 ${n}`, is_self: false, password: randomCode() });
+    state.items.forEach(it => {
+      if (it.split_mode !== 'custom' && it.participant_keys.length === state.participants.length - 1) {
+        it.participant_keys.push(key);
+      }
+    });
+    renderParticipants();
+    renderDishes();
+    renderSummary();
+  });
+  document.getElementById('co-add-dish').addEventListener('click', () => addDish(true));
+  document.getElementById('co-add-coupon').addEventListener('click', () => {
+    state.coupons.push({ name: '', cost_cents: 0, value_cents: 0, count: 1 });
+    renderCoupons();
+    renderSummary();
+  });
+  manualToggle.addEventListener('change', () => {
+    state.manual_totals_enabled = manualToggle.checked;
+    if (state.manual_totals_enabled) {
+      const info = computeSummary();
+      state.manual_totals = { ...info.autoTotals };
+    }
+    renderSummary();
+  });
+  manualFillSelfBtn.addEventListener('click', () => {
+    const info = computeSummary();
+    const selfP = state.participants.find(p => p.is_self) || state.participants[0];
+    if (!selfP) return;
+    const otherSum = state.participants
+      .filter(p => p.key !== selfP.key)
+      .reduce((acc, p) => acc + Number(state.manual_totals[p.key] || 0), 0);
+    state.manual_totals[selfP.key] = Math.max(0, info.finalTotal - otherSum);
+    renderSummary();
+  });
+
+  form.addEventListener('submit', (e) => {
+    errorEl.hidden = true;
+    state.title = titleInput.value.trim();
+    state.note = noteInput.value.trim();
+    state.settle_currency = currencySelect.value;
+    state.require_password = requirePwd.checked;
+    if (!state.title) {
+      e.preventDefault();
+      errorEl.textContent = '请填写买单名称';
+      errorEl.hidden = false;
+      return;
+    }
+    for (let i = 0; i < state.items.length; i += 1) {
+      const it = state.items[i];
+      it.original_currency = state.settle_currency;
+      it.settled_cents = it.original_cents;
+      if (!it.title || !it.title.trim()) {
+        e.preventDefault();
+        errorEl.textContent = `请填写第 ${i + 1} 道菜的名称`;
+        errorEl.hidden = false;
+        return;
+      }
+      if (!it.original_cents) {
+        e.preventDefault();
+        errorEl.textContent = `请填写「${it.title}」的原价`;
+        errorEl.hidden = false;
+        return;
+      }
+      if (!it.participant_keys.length) {
+        e.preventDefault();
+        errorEl.textContent = `请至少为「${it.title}」选择 1 位分摊人`;
+        errorEl.hidden = false;
+        return;
+      }
+    }
+    if (state.manual_totals_enabled) {
+      const info = computeSummary();
+      const s = state.participants.reduce((acc, p) => acc + Number(state.manual_totals[p.key] || 0), 0);
+      if (s !== info.finalTotal) {
+        e.preventDefault();
+        errorEl.textContent = `手动填写的每人总应付合计（${fmtMoney(s, state.settle_currency)}）与实际总支出（${fmtMoney(info.finalTotal, state.settle_currency)}）不一致`;
+        errorEl.hidden = false;
+        return;
+      }
+    }
+    document.getElementById('co-payload-json').value = JSON.stringify(state);
+  });
+
+  renderParticipants();
+  renderDishes();
+  renderCoupons();
+  renderPaymentMethods();
+  renderSummary();
+})();
+</script>
+{% endblock %}

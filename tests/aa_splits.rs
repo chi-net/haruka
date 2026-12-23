@@ -838,3 +838,204 @@ async fn partially_refunded_expense_can_be_set_as_aa_and_transfer_time_can_be_ed
         "2026-10-14T08:30"
     );
 }
+
+#[tokio::test]
+async fn checkout_assistant_handles_dishes_coupons_manual_totals_and_atomic_billing() {
+    let app = TestApp::start().await;
+    let wechat = app.create_account("微信", "payment", "1000").await;
+    let bank = app.create_account("招行卡", "bank", "2000").await;
+    let expense_cat_id = app
+        .scalar("SELECT id AS value FROM categories WHERE kind = 'expense' ORDER BY id LIMIT 1")
+        .await;
+    let income_cat_id = app
+        .scalar("SELECT id AS value FROM categories WHERE kind = 'income' ORDER BY id LIMIT 1")
+        .await;
+
+    // 1. 买单助手：3 道小菜（锅底 120 三人AA、毛肚 120 三人AA、冰可乐 60 张三独享）= 原价 300.00
+    //    用券：2 张「美团 79 抵 100」（买券实付 158.00 抵 200.00，门店尾款 100.00，实付总计 258.00，净省 42.00）
+    //    按原价占比（我 80 / 蛋蛋 80 / 张三 140）：
+    //      蛋蛋 = round(25800 * 8000 / 30000) = 6880 (68.80)
+    //      张三 = round(25800 * 14000 / 30000) = 12040 (120.40)
+    //      我   = 25800 - 6880 - 12040 = 6880 (68.80)
+    let payload = json!({
+        "title": "海底捞买单",
+        "settle_currency": "CNY",
+        "note": "用券实付折算",
+        "require_password": false,
+        "payment_method_ids": [],
+        "participants": [
+            {"key": "self", "name": "我", "is_self": true, "password": ""},
+            {"key": "p1", "name": "蛋蛋", "is_self": false, "password": ""},
+            {"key": "p2", "name": "张三", "is_self": false, "password": ""}
+        ],
+        "items": [
+            {
+                "key": "i1",
+                "bill_id": null,
+                "title": "锅底",
+                "original_currency": "CNY",
+                "original_cents": 12000,
+                "settled_cents": 12000,
+                "fx_note": "",
+                "adjustment_cents": 0,
+                "split_mode": "equal",
+                "participant_keys": ["self", "p1", "p2"],
+                "custom_amounts": {}
+            },
+            {
+                "key": "i2",
+                "bill_id": null,
+                "title": "毛肚",
+                "original_currency": "CNY",
+                "original_cents": 12000,
+                "settled_cents": 12000,
+                "fx_note": "",
+                "adjustment_cents": 0,
+                "split_mode": "equal",
+                "participant_keys": ["self", "p1", "p2"],
+                "custom_amounts": {}
+            },
+            {
+                "key": "i3",
+                "bill_id": null,
+                "title": "冰可乐",
+                "original_currency": "CNY",
+                "original_cents": 6000,
+                "settled_cents": 6000,
+                "fx_note": "",
+                "adjustment_cents": 0,
+                "split_mode": "equal",
+                "participant_keys": ["p2"],
+                "custom_amounts": {}
+            }
+        ],
+        "coupons": [
+            {"name": "美团代金券", "cost_cents": 7900, "value_cents": 10000, "count": 2}
+        ],
+        "manual_totals_enabled": false,
+        "manual_totals": {}
+    });
+
+    // 打开买单助手页面
+    let form_res = app.get("/aa/checkout").await;
+    assert_eq!(form_res.status(), StatusCode::OK);
+
+    // 买券 158 扣微信，门店尾款 100 扣招行卡，自动扣款并生成 AA 结算单
+    let checkout_res = app
+        .post(
+            "/aa/checkout",
+            &[
+                ("payload_json", payload.to_string()),
+                ("share_enabled", "true".into()),
+                ("expires_at", "2027-12-31T23:59".into()),
+                ("pay_mode", "split_coupon".into()),
+                ("coupon_pay_mode", "new".into()),
+                ("coupon_account_id", wechat.to_string()),
+                ("store_account_id", bank.to_string()),
+                ("category_id", expense_cat_id.to_string()),
+                ("happened_at", "2026-10-16T19:30".into()),
+            ],
+        )
+        .await;
+    assert_eq!(checkout_res.status(), StatusCode::SEE_OTHER);
+
+    // 扣款余额精准变化：微信 1000 - 158 = 842.00，招行卡 2000 - 100 = 1900.00
+    assert_eq!(app.balance(wechat).await, "CNY 842.00");
+    assert_eq!(app.balance(bank).await, "CNY 1900.00");
+    assert_eq!(
+        app.scalar("SELECT COUNT(*) AS value FROM bills WHERE kind = 'expense' AND is_aa = 1")
+            .await,
+        2
+    );
+
+    let split_id = app.scalar("SELECT MAX(id) AS value FROM aa_splits").await;
+    let detail_html = app
+        .get(&format!("/aa/{split_id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(detail_html.contains("CNY 258.00"), "{detail_html}");
+    assert!(detail_html.contains("CNY 300.00"), "{detail_html}");
+    assert!(detail_html.contains("净省 CNY 42.00"), "{detail_html}");
+    assert!(detail_html.contains("CNY 68.80"), "{detail_html}");
+    assert!(detail_html.contains("CNY 120.40"), "{detail_html}");
+    assert!(detail_html.contains("张三 独享"), "{detail_html}");
+
+    let share_path = extract_attr_value(&detail_html, "data-share-path=\"");
+    let pub_html = app.get_public(&share_path).await.text().await.unwrap();
+    assert!(pub_html.contains("净省 CNY 42.00"), "{pub_html}");
+    assert!(pub_html.contains("CNY 120.40"), "{pub_html}");
+    assert!(pub_html.contains("张三 独享"), "{pub_html}");
+
+    // 确认张三实付 120.40 入微信：自动按 158:100 拆分成 2 笔挂钩收入冲抵买券支出与门店尾款
+    let confirm_res = app
+        .post(
+            &format!("/aa/{split_id}/confirm"),
+            &[
+                ("participant_key", "p2".into()),
+                ("actual_amount", "120.40".into()),
+                ("account_id", wechat.to_string()),
+                ("category_id", income_cat_id.to_string()),
+                ("happened_at", "2026-10-16T20:00".into()),
+                ("allocation_mode", "split".into()),
+            ],
+        )
+        .await;
+    assert_eq!(confirm_res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(app.balance(wechat).await, "CNY 962.40");
+    assert_eq!(
+        app.scalar("SELECT COUNT(*) AS value FROM bills WHERE kind = 'income' AND aa_of_bill_id IS NOT NULL")
+            .await,
+        2
+    );
+
+    // 2. 手动填写每人总应付：总和不等于实付总额（258）必须拒绝，等于 258 则通过并正确展示
+    let mut bad_manual = payload.clone();
+    bad_manual["manual_totals_enabled"] = json!(true);
+    bad_manual["manual_totals"] = json!({"self": 10000, "p1": 8000, "p2": 7000}); // sum=250 != 258
+    let bad_res = app
+        .post(
+            "/aa/checkout",
+            &[
+                ("payload_json", bad_manual.to_string()),
+                ("pay_mode", "none".into()),
+            ],
+        )
+        .await;
+    assert_eq!(bad_res.status(), StatusCode::BAD_REQUEST);
+
+    let mut ok_manual = payload;
+    ok_manual["title"] = json!("手动应付测试");
+    ok_manual["manual_totals_enabled"] = json!(true);
+    ok_manual["manual_totals"] = json!({"self": 10800, "p1": 7500, "p2": 7500}); // sum=258
+    let ok_res = app
+        .post(
+            "/aa/checkout",
+            &[
+                ("payload_json", ok_manual.to_string()),
+                ("share_enabled", "true".into()),
+                ("pay_mode", "single".into()),
+                ("pay_account_id", bank.to_string()),
+                ("category_id", expense_cat_id.to_string()),
+                ("happened_at", "2026-10-16T21:00".into()),
+            ],
+        )
+        .await;
+    assert_eq!(ok_res.status(), StatusCode::SEE_OTHER);
+    // 招行卡再扣 258.00 -> 1900 - 258 = 1642.00
+    assert_eq!(app.balance(bank).await, "CNY 1642.00");
+    let manual_split_id = app.scalar("SELECT MAX(id) AS value FROM aa_splits").await;
+    let manual_detail = app
+        .get(&format!("/aa/{manual_split_id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(manual_detail.contains("CNY 108.00"), "{manual_detail}");
+    assert!(manual_detail.contains("CNY 75.00"), "{manual_detail}");
+    assert!(
+        manual_detail.contains("已启用手动指定每人总应付金额"),
+        "{manual_detail}"
+    );
+}

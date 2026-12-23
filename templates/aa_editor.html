@@ -80,6 +80,19 @@
     <div id="aa-items-list" class="space-y-3"></div>
   </section>
 
+  <!-- 3.5 代金券 / 团购券折算 -->
+  <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h2 class="text-sm font-semibold">代金券 / 团购券 / 满减（可选）</h2>
+        <p class="text-xs text-gray-500 mt-0.5">例如花 79 买一张抵 100 的券，免费满减券「买券实付」填 0；系统自动按原价占比把净优惠摊给每人。</p>
+      </div>
+      <button type="button" id="aa-add-coupon" class="border border-gray-300 text-gray-700 text-xs px-2.5 py-1 rounded hover:bg-gray-50">+ 添加券</button>
+    </div>
+    <div id="aa-coupons-list" class="space-y-2"></div>
+    <div id="aa-coupon-summary" hidden class="rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-xs text-green-700"></div>
+  </section>
+
   <!-- 4. 收款方式选择 -->
   <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-2">
     <div class="flex items-center justify-between gap-2">
@@ -92,9 +105,16 @@
   <!-- 5. 实时汇总预览 -->
   <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-3">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 class="text-sm font-semibold">分摊汇总预览</h2>
-      <div class="text-sm">总计：<span id="aa-summary-total" class="font-mono font-semibold">0.00</span></div>
+      <div class="flex flex-wrap items-center gap-3">
+        <h2 class="text-sm font-semibold">分摊汇总</h2>
+        <label class="inline-flex items-center gap-1.5 text-xs text-blue-700 cursor-pointer">
+          <input id="aa-manual-totals-toggle" type="checkbox"> 手动填写每人总应付
+        </label>
+        <button type="button" id="aa-manual-fill-self" hidden class="text-xs text-blue-600 hover:underline">把差额补给本人</button>
+      </div>
+      <div class="text-sm">实付总计：<span id="aa-summary-total" class="font-mono font-semibold">0.00</span></div>
     </div>
+    <p id="aa-manual-diff-hint" hidden class="text-xs text-amber-700"></p>
     <div id="aa-summary-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"></div>
     <p id="aa-editor-error" class="text-xs text-red-600" hidden></p>
     <div class="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-gray-100">
@@ -124,6 +144,11 @@
   const passwordHint = document.getElementById('aa-password-hint');
   const participantsEl = document.getElementById('aa-participants-list');
   const itemsEl = document.getElementById('aa-items-list');
+  const couponsEl = document.getElementById('aa-coupons-list');
+  const couponSummaryEl = document.getElementById('aa-coupon-summary');
+  const manualToggle = document.getElementById('aa-manual-totals-toggle');
+  const manualFillSelfBtn = document.getElementById('aa-manual-fill-self');
+  const manualDiffHint = document.getElementById('aa-manual-diff-hint');
   const pmListEl = document.getElementById('aa-payment-methods-list');
   const summaryTotalEl = document.getElementById('aa-summary-total');
   const summaryGridEl = document.getElementById('aa-summary-grid');
@@ -167,6 +192,10 @@
   currencySelect.value = state.settle_currency || 'CNY';
   noteInput.value = state.note || '';
   requirePwdCheckbox.checked = Boolean(state.require_password);
+  state.coupons = state.coupons || [];
+  state.manual_totals_enabled = Boolean(state.manual_totals_enabled);
+  state.manual_totals = state.manual_totals || {};
+  manualToggle.checked = state.manual_totals_enabled;
 
   const updatePasswordHint = () => {
     passwordHint.textContent = state.require_password
@@ -206,35 +235,187 @@
     return { finalCents, shares: map, validKeys, customSum: finalCents };
   };
 
-  const renderSummary = () => {
-    const totals = {};
+  const computeSummary = () => {
+    const grossByKey = {};
     const counts = {};
-    state.participants.forEach(p => { totals[p.key] = 0; counts[p.key] = 0; });
-    let grand = 0;
+    state.participants.forEach(p => { grossByKey[p.key] = 0; counts[p.key] = 0; });
+    let grossTotal = 0;
     state.items.forEach(item => {
       const { finalCents, shares } = computeSharesForItem(item);
-      if (finalCents > 0) grand += finalCents;
+      if (finalCents > 0) grossTotal += finalCents;
       Object.entries(shares).forEach(([k, c]) => {
-        if (k in totals) {
-          totals[k] += c;
+        if (k in grossByKey) {
+          grossByKey[k] += c;
           counts[k] += 1;
         }
       });
     });
-    summaryTotalEl.textContent = fmtMoney(grand, state.settle_currency);
+    let couponCost = 0;
+    let couponValue = 0;
+    (state.coupons || []).forEach(c => {
+      const qty = Math.max(1, Number(c.count || 1));
+      couponCost += Math.max(0, Number(c.cost_cents || 0)) * qty;
+      couponValue += Math.max(0, Number(c.value_cents || 0)) * qty;
+    });
+    const storeCash = Math.max(0, grossTotal - couponValue);
+    const finalTotal = (state.coupons && state.coupons.length > 0) ? (storeCash + couponCost) : grossTotal;
+
+    const autoTotals = { ...grossByKey };
+    if (state.coupons && state.coupons.length > 0 && finalTotal !== grossTotal && grossTotal > 0) {
+      const weighted = state.participants.filter(p => (grossByKey[p.key] || 0) > 0);
+      const selfIdx = weighted.findIndex(p => p.is_self);
+      if (selfIdx >= 0 && selfIdx !== weighted.length - 1) {
+        const [selfP] = weighted.splice(selfIdx, 1);
+        weighted.push(selfP);
+      }
+      const weightSum = weighted.reduce((acc, p) => acc + grossByKey[p.key], 0);
+      let allocated = 0;
+      weighted.forEach((p, idx) => {
+        const amt = idx === weighted.length - 1
+          ? Math.max(0, finalTotal - allocated)
+          : Math.min(finalTotal - allocated, Math.round((finalTotal * grossByKey[p.key]) / weightSum));
+        allocated += amt;
+        autoTotals[p.key] = amt;
+      });
+    }
+    return { grossTotal, couponCost, couponValue, storeCash, finalTotal, grossByKey, autoTotals, counts };
+  };
+
+  const renderCoupons = () => {
+    if (!state.coupons || state.coupons.length === 0) {
+      couponsEl.innerHTML = '';
+      couponSummaryEl.hidden = true;
+      return;
+    }
+    couponsEl.innerHTML = state.coupons.map((c, idx) => `
+      <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end rounded border border-gray-200 p-2.5">
+        <div class="sm:col-span-4">
+          <label class="block text-[11px] text-gray-500 mb-0.5">券名称（可选）</label>
+          <input type="text" data-c-name="${idx}" value="${esc(c.name || '')}" maxlength="40" placeholder="例如：美团 79 抵 100" class="w-full border border-gray-300 rounded px-2 py-1 text-xs">
+        </div>
+        <div class="sm:col-span-3">
+          <label class="block text-[11px] text-gray-500 mb-0.5">买券实付（${state.settle_currency}）</label>
+          <input type="number" step="0.01" min="0" data-c-cost="${idx}" value="${fmtCents(c.cost_cents || 0)}" class="w-full border border-gray-300 rounded px-2 py-1 text-xs font-mono">
+        </div>
+        <div class="sm:col-span-3">
+          <label class="block text-[11px] text-gray-500 mb-0.5">抵扣面额（${state.settle_currency}）</label>
+          <input type="number" step="0.01" min="0.01" data-c-val="${idx}" value="${c.value_cents > 0 ? fmtCents(c.value_cents) : ''}" placeholder="100.00" class="w-full border border-gray-300 rounded px-2 py-1 text-xs font-mono">
+        </div>
+        <div class="sm:col-span-2 flex items-center gap-2">
+          <div class="flex-1">
+            <label class="block text-[11px] text-gray-500 mb-0.5">张数</label>
+            <input type="number" min="1" max="100" data-c-qty="${idx}" value="${c.count || 1}" class="w-full border border-gray-300 rounded px-2 py-1 text-xs font-mono">
+          </div>
+          <button type="button" data-c-del="${idx}" class="text-xs text-red-600 hover:underline mt-4">删</button>
+        </div>
+      </div>
+    `).join('');
+    couponsEl.querySelectorAll('input[data-c-name]').forEach(inp => {
+      inp.addEventListener('input', () => { state.coupons[Number(inp.dataset.cName)].name = inp.value; });
+    });
+    couponsEl.querySelectorAll('input[data-c-cost]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const v = parseCents(inp.value, false);
+        state.coupons[Number(inp.dataset.cCost)].cost_cents = Number.isNaN(v) ? 0 : v;
+        renderSummary();
+      });
+    });
+    couponsEl.querySelectorAll('input[data-c-val]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const v = parseCents(inp.value, false);
+        state.coupons[Number(inp.dataset.cVal)].value_cents = Number.isNaN(v) ? 0 : v;
+        renderSummary();
+      });
+    });
+    couponsEl.querySelectorAll('input[data-c-qty]').forEach(inp => {
+      inp.addEventListener('input', () => {
+        state.coupons[Number(inp.dataset.cQty)].count = Math.max(1, parseInt(inp.value || '1', 10) || 1);
+        renderSummary();
+      });
+    });
+    couponsEl.querySelectorAll('button[data-c-del]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.coupons.splice(Number(btn.dataset.cDel), 1);
+        renderCoupons();
+        renderSummary();
+      });
+    });
+  };
+
+  const renderSummary = () => {
+    const info = computeSummary();
+    summaryTotalEl.textContent = fmtMoney(info.finalTotal, state.settle_currency);
+    if (state.coupons && state.coupons.length > 0) {
+      const saved = info.grossTotal - info.finalTotal;
+      couponSummaryEl.textContent = `原价合计 ${fmtMoney(info.grossTotal, state.settle_currency)} · 买券实付 ${fmtMoney(info.couponCost, state.settle_currency)} 抵 ${fmtMoney(info.couponValue, state.settle_currency)} · 门店尾款 ${fmtMoney(info.storeCash, state.settle_currency)} · 实付总计 ${fmtMoney(info.finalTotal, state.settle_currency)}${saved > 0 ? `（净省 ${fmtMoney(saved, state.settle_currency)}）` : ''}`;
+      couponSummaryEl.hidden = false;
+    } else {
+      couponSummaryEl.hidden = true;
+    }
+    manualFillSelfBtn.hidden = !state.manual_totals_enabled;
+
+    let manualSum = 0;
+    if (state.manual_totals_enabled) {
+      state.participants.forEach(p => {
+        if (state.manual_totals[p.key] === undefined) {
+          state.manual_totals[p.key] = info.autoTotals[p.key] || 0;
+        }
+        manualSum += Number(state.manual_totals[p.key] || 0);
+      });
+      const diff = info.finalTotal - manualSum;
+      if (diff !== 0) {
+        manualDiffHint.textContent = `当前手动应付合计 ${fmtMoney(manualSum, state.settle_currency)}，与实付总计相差 ${diff > 0 ? '+' : '-'}${fmtMoney(Math.abs(diff), state.settle_currency)}（保存前需保持一致）`;
+        manualDiffHint.hidden = false;
+      } else {
+        manualDiffHint.hidden = true;
+      }
+    } else {
+      manualDiffHint.hidden = true;
+    }
+
     summaryGridEl.innerHTML = state.participants.map(p => {
-      const amt = fmtMoney(totals[p.key] || 0, state.settle_currency);
+      const gross = info.grossByKey[p.key] || 0;
+      const finalAmt = state.manual_totals_enabled ? (state.manual_totals[p.key] || 0) : (info.autoTotals[p.key] || 0);
       const badge = p.is_self
         ? '<span class="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-600">本人承担</span>'
         : `<span class="rounded bg-blue-50 px-1.5 py-0.5 text-[11px] text-blue-700">应收</span>`;
+      const subLine = gross !== finalAmt
+        ? `原价小计 ${fmtMoney(gross, state.settle_currency)}`
+        : `参与 ${info.counts[p.key] || 0} 笔`;
+      if (state.manual_totals_enabled) {
+        return `<div class="rounded border border-blue-200 px-3 py-2 flex items-center justify-between gap-2">
+          <div>
+            <div class="text-sm font-medium">${esc(p.name || '未命名')} ${badge}</div>
+            <div class="text-[11px] text-gray-500">${subLine}</div>
+          </div>
+          <input type="number" step="0.01" min="0" data-manual-total="${esc(p.key)}" value="${fmtCents(finalAmt)}" class="w-24 border border-gray-300 rounded px-2 py-1 text-right font-mono text-sm">
+        </div>`;
+      }
       return `<div class="rounded border border-gray-200 px-3 py-2 flex items-center justify-between gap-2">
         <div>
           <div class="text-sm font-medium">${esc(p.name || '未命名')} ${badge}</div>
-          <div class="text-[11px] text-gray-500">参与 ${counts[p.key] || 0} 笔</div>
+          <div class="text-[11px] text-gray-500">${subLine}</div>
         </div>
-        <div class="font-mono text-sm font-semibold">${amt}</div>
+        <div class="font-mono text-sm font-semibold">${fmtMoney(finalAmt, state.settle_currency)}</div>
       </div>`;
     }).join('');
+
+    if (state.manual_totals_enabled) {
+      summaryGridEl.querySelectorAll('input[data-manual-total]').forEach(inp => {
+        inp.addEventListener('input', () => {
+          const v = parseCents(inp.value, false);
+          state.manual_totals[inp.dataset.manualTotal] = Number.isNaN(v) ? 0 : v;
+          const s = state.participants.reduce((acc, p) => acc + Number(state.manual_totals[p.key] || 0), 0);
+          const diff = info.finalTotal - s;
+          if (diff !== 0) {
+            manualDiffHint.textContent = `当前手动应付合计 ${fmtMoney(s, state.settle_currency)}，与实付总计相差 ${diff > 0 ? '+' : '-'}${fmtMoney(Math.abs(diff), state.settle_currency)}（保存前需保持一致）`;
+            manualDiffHint.hidden = false;
+          } else {
+            manualDiffHint.hidden = true;
+          }
+        });
+      });
+    }
   };
 
   const renderPaymentMethods = () => {
@@ -648,6 +829,33 @@
     renderSummary();
   });
 
+  document.getElementById('aa-add-coupon').addEventListener('click', () => {
+    state.coupons = state.coupons || [];
+    state.coupons.push({ name: '', cost_cents: 0, value_cents: 0, count: 1 });
+    renderCoupons();
+    renderSummary();
+  });
+
+  manualToggle.addEventListener('change', () => {
+    state.manual_totals_enabled = manualToggle.checked;
+    if (state.manual_totals_enabled) {
+      const info = computeSummary();
+      state.manual_totals = { ...info.autoTotals };
+    }
+    renderSummary();
+  });
+
+  manualFillSelfBtn.addEventListener('click', () => {
+    const info = computeSummary();
+    const selfP = state.participants.find(p => p.is_self) || state.participants[0];
+    if (!selfP) return;
+    const otherSum = state.participants
+      .filter(p => p.key !== selfP.key)
+      .reduce((acc, p) => acc + Number(state.manual_totals[p.key] || 0), 0);
+    state.manual_totals[selfP.key] = Math.max(0, info.finalTotal - otherSum);
+    renderSummary();
+  });
+
   form.addEventListener('submit', (event) => {
     errorEl.hidden = true;
     state.title = titleInput.value.trim();
@@ -690,11 +898,22 @@
         }
       }
     }
+    if (state.manual_totals_enabled) {
+      const info = computeSummary();
+      const manualSum = state.participants.reduce((acc, p) => acc + Number(state.manual_totals[p.key] || 0), 0);
+      if (manualSum !== info.finalTotal) {
+        event.preventDefault();
+        errorEl.textContent = `手动填写的每人总应付合计（${fmtMoney(manualSum, state.settle_currency)}）与实付总计（${fmtMoney(info.finalTotal, state.settle_currency)}）不一致`;
+        errorEl.hidden = false;
+        return;
+      }
+    }
     document.getElementById('aa-payload-json').value = JSON.stringify(state);
   });
 
   renderParticipants();
   renderItems();
+  renderCoupons();
   renderPaymentMethods();
   renderSummary();
 })();

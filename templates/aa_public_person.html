@@ -5,6 +5,7 @@
   <header class="px-5 py-4 border-b border-gray-100">
     <p class="text-xs text-gray-500">AA 结算收款单 · 仅展示 {{ slice.participant_name }} 的应付</p>
     <h1 class="text-lg font-bold mt-0.5">{{ slice.title }}</h1>
+    {% if !slice.coupon_summary.is_empty() %}<p class="mt-2 rounded bg-green-50 border border-green-200 px-2.5 py-1.5 text-xs text-green-700">{{ slice.coupon_summary }}</p>{% endif %}
     {% if !slice.note.is_empty() %}<p class="text-xs text-gray-600 mt-1.5">{{ slice.note }}</p>{% endif %}
   </header>
 
@@ -21,6 +22,7 @@
         <div class="text-[11px] text-gray-500 mt-0.5">
           {% if status == "confirmed" %}账主已确认收到款项
           {% else if status == "claimed" %}已标记付款，等待账主核实
+          {% else if !slice.discount_note.is_empty() %}{{ slice.discount_note }}
           {% else %}共参与 {{ slice.items.len() }} 笔消费{% endif %}
         </div>
       </div>
