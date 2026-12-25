@@ -43,16 +43,8 @@
       </div>
       <div class="text-right font-mono">
         {% if !aa_net_amount.is_empty() %}
-          {% if !aa_surplus_amount.is_empty() %}
-          <div class="group inline-grid justify-items-end cursor-default text-2xl font-bold" title="{{ aa_surplus_label }} {{ aa_surplus_amount }}">
-            <span class="col-start-1 row-start-1 underline decoration-dotted underline-offset-4 transition-opacity group-hover:opacity-0 {{ money_class }}">{{ aa_net_amount }}</span>
-            <span class="col-start-1 row-start-1 opacity-0 transition-opacity group-hover:opacity-100 {{ aa_surplus_class }}">{{ aa_surplus_amount }}</span>
-          </div>
-          <div class="text-xs text-gray-400">原金额 <span class="line-through">{{ amount }}</span> · {{ aa_surplus_label }} <span class="{{ aa_surplus_class }}">{{ aa_surplus_amount }}</span></div>
-          {% else %}
-          <div class="text-2xl font-bold {{ money_class }}">{{ aa_net_amount }}</div>
-          <div class="text-xs text-gray-400">原金额 <span class="line-through">{{ amount }}</span> · {{ aa_net_label }}</div>
-          {% endif %}
+        <div class="text-2xl font-bold {{ aa_net_class }}">{{ aa_net_amount }}</div>
+        <div class="text-xs text-gray-400">原金额 <span class="line-through">{{ amount }}</span> · {{ aa_net_label }}</div>
         {% else %}
         <div class="text-2xl font-bold {{ money_class }}">{{ amount }}</div>
         {% endif %}

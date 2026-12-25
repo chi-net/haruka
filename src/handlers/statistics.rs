@@ -462,23 +462,28 @@ pub async fn show(
         if date < start_date || date > end_date {
             continue;
         }
-        let amount = refunds
-            .converted_amount(&dek, bill, &account_currencies, &default_currency, &rates)
-            .map_err(err500)?;
-        if amount == 0 {
+        let Some(flow) = refunds
+            .converted_effective_flow(bill, &account_currencies, &default_currency, &rates)
+            .map_err(err500)?
+        else {
             continue;
-        }
+        };
+        let amount = flow.cents;
         let bill_currency = account_currencies
             .get(&bill.account_id)
             .map(String::as_str)
             .unwrap_or(&default_currency);
-        let (native_amount, order_currency) = if refunds.has_any_offsets(bill.id) {
-            match refunds.same_currency_net(&dek, bill, &account_currencies, &default_currency) {
-                Some(same_net) => (same_net, bill_currency.to_string()),
-                None => (amount, default_currency.clone()),
+        let (native_amount, order_currency) = if refunds.is_offset_or_refund_participant(bill) {
+            match refunds.same_currency_effective_flow(bill, &account_currencies, &default_currency)
+            {
+                Some(Some(same_flow)) => (same_flow.cents, bill_currency.to_string()),
+                _ => (amount, default_currency.clone()),
             }
         } else {
-            (refunds.amount(&dek, bill), bill_currency.to_string())
+            (
+                refunds.effective_flow(bill).map(|f| f.cents).unwrap_or(0),
+                bill_currency.to_string(),
+            )
         };
         let category_name = if bill.is_private {
             "隐私账单".into()
@@ -489,7 +494,7 @@ pub async fn show(
             .get(&bill.account_id)
             .cloned()
             .unwrap_or_else(|| "已删除账户".into());
-        if bill.kind == "income" {
+        if flow.kind == super::refunds::EffectiveKind::Income {
             total_income = total_income
                 .checked_add(amount)
                 .ok_or_else(|| err500("统计金额超出范围"))?;
@@ -518,7 +523,7 @@ pub async fn show(
                 happened_at: bill.happened_at,
                 is_private: bill.is_private,
             });
-        } else if bill.kind == "expense" {
+        } else {
             total_expense = total_expense
                 .checked_add(amount)
                 .ok_or_else(|| err500("统计金额超出范围"))?;
@@ -611,24 +616,19 @@ pub async fn show(
             if date < previous_start || date > previous_end {
                 continue;
             }
-            let native_amount = refunds.amount(&dek, bill);
-            if native_amount == 0 {
+            let Some(flow) = refunds
+                .converted_effective_flow(bill, &account_currencies, &default_currency, &rates)
+                .map_err(err500)?
+            else {
                 continue;
-            }
-            let bill_currency = account_currencies
-                .get(&bill.account_id)
-                .map(String::as_str)
-                .unwrap_or(&default_currency);
-            let amount = rates
-                .convert(native_amount, bill_currency)
-                .map_err(err500)?;
-            if bill.kind == "income" {
+            };
+            if flow.kind == super::refunds::EffectiveKind::Income {
                 previous_income = previous_income
-                    .checked_add(amount)
+                    .checked_add(flow.cents)
                     .ok_or_else(|| err500("统计金额超出范围"))?;
-            } else if bill.kind == "expense" {
+            } else {
                 previous_expense = previous_expense
-                    .checked_add(amount)
+                    .checked_add(flow.cents)
                     .ok_or_else(|| err500("统计金额超出范围"))?;
             }
         }

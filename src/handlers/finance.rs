@@ -248,43 +248,18 @@ async fn infer_income(
     let records: Vec<_> = all_bills
         .iter()
         .filter(|item| {
-            item.kind == "income"
-                && item.refund_of_bill_id.is_none()
-                && item.aa_of_bill_id.is_none()
-        })
-        .filter(|item| {
             let date = zone.date(item.happened_at);
             date >= windows[0].0 && date < windows[windows.len() - 1].1
         })
         .collect();
     let mut currencies = HashSet::new();
-    let mut counts = vec![0usize; windows.len()];
-    let mut window_income_ids = HashSet::new();
-    for item in &records {
-        let account = by_id
-            .get(&item.account_id)
-            .ok_or_else(|| err500("收入关联账户不存在"))?;
-        currencies.insert(account.currency.clone());
-        window_income_ids.insert(item.id);
-        let date = zone.date(item.happened_at);
-        if let Some(index) = windows
-            .iter()
-            .position(|(start, end)| date >= *start && date < *end)
-        {
-            counts[index] += 1;
-        }
-    }
     for item in &all_bills {
-        if item
-            .aa_of_bill_id
-            .is_some_and(|parent| window_income_ids.contains(&parent))
-        {
-            if let Some(account) = by_id.get(&item.account_id) {
-                currencies.insert(account.currency.clone());
-            }
+        if let Some(account) = by_id.get(&item.account_id) {
+            currencies.insert(account.currency.clone());
         }
     }
     let rates = currency::RateTable::load(state, currencies, &config.currency, zone.today()).await;
+    let mut counts = vec![0usize; windows.len()];
     let mut totals = vec![0i64; windows.len()];
     let mut rate_failure = None;
     if let Ok(rates) = rates {
@@ -294,15 +269,18 @@ async fn infer_income(
                 .iter()
                 .position(|(start, end)| date >= *start && date < *end)
                 .ok_or_else(|| err500("收入月份超出推算区间"))?;
-            let native = crypto::decrypt_cents(dek, &item.amount);
-            if native < 0 {
-                return Err(err500("收入记录金额不能为负"));
+            let Some(flow) = refunds
+                .converted_effective_flow(item, &account_currencies, &config.currency, &rates)
+                .map_err(err500)?
+            else {
+                continue;
+            };
+            if flow.kind != super::refunds::EffectiveKind::Income {
+                continue;
             }
-            let amount = refunds
-                .converted_amount(dek, item, &account_currencies, &config.currency, &rates)
-                .map_err(err500)?;
+            counts[index] += 1;
             totals[index] = totals[index]
-                .checked_add(amount)
+                .checked_add(flow.cents)
                 .ok_or_else(|| err500("月收入合计超出范围"))?;
         }
     } else if let Err(message) = rates {

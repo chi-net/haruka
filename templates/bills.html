@@ -180,17 +180,7 @@
       </td>
       <td class="px-3 py-2 text-right font-mono whitespace-nowrap">
         {% if !record.aa_net_amount.is_empty() %}
-          {% if !record.aa_surplus_amount.is_empty() %}
-          <span class="group inline-flex items-baseline gap-1.5 cursor-default" title="{{ record.aa_surplus_label }} {{ record.aa_surplus_amount }}">
-            <span class="text-xs text-gray-400 line-through">{{ record.amount }}</span>
-            <span class="inline-grid justify-items-end">
-              <span class="col-start-1 row-start-1 underline decoration-dotted underline-offset-4 transition-opacity group-hover:opacity-0 {{ record.money_class }}">{{ record.aa_net_amount }}</span>
-              <span class="col-start-1 row-start-1 opacity-0 transition-opacity group-hover:opacity-100 {{ record.aa_surplus_class }}">{{ record.aa_surplus_amount }}</span>
-            </span>
-          </span>
-          {% else %}
-          <span class="mr-1.5 text-xs text-gray-400 line-through">{{ record.amount }}</span><span class="{{ record.money_class }}">{{ record.aa_net_amount }}</span>
-          {% endif %}
+        <span class="mr-1.5 text-xs text-gray-400 line-through">{{ record.amount }}</span><span class="{{ record.aa_net_class }}">{{ record.aa_net_amount }}</span>
         {% else %}
         <span class="{{ record.money_class }}">{{ record.amount }}</span>
         {% endif %}

@@ -825,8 +825,9 @@ async fn partially_refunded_expense_can_be_set_as_aa_and_transfer_time_can_be_ed
     assert!(bills_html.contains("支出(抵扣、部分退款)"), "{bills_html}");
     assert!(bills_html.contains("-CNY 40.00"), "{bills_html}");
 
-    // 再挂一笔 65.50 的抵扣收入，使抵扣后净扣费 < 0.00（100 - 20退款 - 40 - 65.50 = -25.50），
-    // 账单列表与详情页均应显示 CNY 0.00 并在悬停元素中展示绿色正数 +CNY 25.50
+    // 再挂一笔 65.50 的抵扣收入（共 2 笔收入子账单：40 + 65.50 = 105.50），
+    // 使 1 对多抵扣后净扣费 < 0.00（100 - 20退款 - 105.50 = -25.50）：
+    // 母账单直接显示绿色 +CNY 25.50（不藏在悬停里），且统计真实计入总收入 +CNY 25.50、总支出 -CNY 0.00！
     let over_inc_res = app
         .post(
             "/bills",
@@ -844,11 +845,9 @@ async fn partially_refunded_expense_can_be_set_as_aa_and_transfer_time_can_be_ed
     assert_eq!(over_inc_res.status(), StatusCode::OK);
     let bills_over_html = app.get("/bills").await.text().await.unwrap();
     assert!(
-        bills_over_html.contains("title=\"抵扣后净收入 +CNY 25.50\""),
-        "{bills_over_html}"
-    );
-    assert!(
-        bills_over_html.contains("group-hover:opacity-100 text-green-600\">+CNY 25.50</span>"),
+        bills_over_html.contains(
+            "line-through\">-CNY 100.00</span><span class=\"text-green-600\">+CNY 25.50</span>"
+        ),
         "{bills_over_html}"
     );
     let detail_over_html = app
@@ -858,9 +857,21 @@ async fn partially_refunded_expense_can_be_set_as_aa_and_transfer_time_can_be_ed
         .await
         .unwrap();
     assert!(
-        detail_over_html.contains("抵扣后净收入 <span class=\"text-green-600\">+CNY 25.50</span>"),
+        detail_over_html.contains("text-green-600\">+CNY 25.50</div>"),
         "{detail_over_html}"
     );
+    assert!(
+        detail_over_html.contains("抵扣后净收入"),
+        "{detail_over_html}"
+    );
+    let stats_over_html = app
+        .get("/statistics?start_date=2026-10-01&end_date=2026-10-31")
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(stats_over_html.contains("+CNY 25.50"), "{stats_over_html}");
+    assert!(stats_over_html.contains("-CNY 0.00"), "{stats_over_html}");
 
     // 2. 创建一笔带手续费的转账，验证可以修改时间并同步手续费账单时间，未来时间被拒
     let tr_res = app
@@ -1379,7 +1390,43 @@ async fn bidirectional_offset_income_parent_partial_refund_installment_and_auto_
         "{bills_after_full}"
     );
 
-    // 8. 收入反向超额抵扣：小单收入 +10.00 挂钩运费 -15.00 -> 默认 CNY 0.00，悬停显示红色 -CNY 5.00
+    // 8. 1 对 1 方向翻转（邮费 -15 为母单 + 售卖 +70 为唯一子单）：
+    // 自动把净收入 +55.00 归属到售卖行（微信），邮费行显示 CNY 0.00，统计与账户汇总真实计入 +55.00！
+    let postage_res = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", bank.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "15.00".into()),
+                ("category", "餐饮".into()),
+                ("note", "反挂邮费".into()),
+                ("happened_at", "2026-10-16T09:00".into()),
+                ("is_aa", "true".into()),
+            ],
+        )
+        .await;
+    assert_eq!(postage_res.status(), StatusCode::OK);
+    let postage_id = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+    let merch_sale_res = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", wechat.to_string()),
+                ("kind", "income".into()),
+                ("amount", "70.00".into()),
+                ("category", "工资".into()),
+                ("note", "反挂售卖".into()),
+                ("happened_at", "2026-10-16T09:30".into()),
+                ("aa_of_bill_id", postage_id.to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(merch_sale_res.status(), StatusCode::OK);
+    let merch_sale_id = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+
+    // 9. 1 对 1 收入反向超额抵扣：小单收入 +10.00（母单）挂钩唯一退货运费 -15.00（子单）：
+    // 自动归属到运费行显示 -CNY 5.00，小单收入显示 CNY 0.00，且统计计入支出 -CNY 5.00！
     let tiny_sale_res = app
         .post(
             "/bills",
@@ -1411,24 +1458,77 @@ async fn bidirectional_offset_income_parent_partial_refund_installment_and_auto_
         )
         .await;
     assert_eq!(loss_ship_res.status(), StatusCode::OK);
+    let loss_ship_id = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+
     let over_bills_html = app.get("/bills").await.text().await.unwrap();
+    // 1 对 1 翻转：+70 售卖显示 +55.00，-15 邮费显示 CNY 0.00
     assert!(
-        over_bills_html.contains("title=\"抵扣后净支出 -CNY 5.00\""),
+        over_bills_html.contains(
+            "line-through\">+CNY 70.00</span><span class=\"text-green-600\">+CNY 55.00</span>"
+        ),
         "{over_bills_html}"
     );
     assert!(
-        over_bills_html.contains("group-hover:opacity-100 text-red-600\">-CNY 5.00</span>"),
+        over_bills_html.contains(
+            "line-through\">-CNY 15.00</span><span class=\"text-red-600\">CNY 0.00</span>"
+        ),
         "{over_bills_html}"
     );
-    let tiny_detail_html = app
-        .get(&format!("/bills/{tiny_sale_id}"))
+    // 1 对 1 翻转：-15 退货运费显示 -5.00，+10 小单收入显示 CNY 0.00
+    assert!(
+        over_bills_html.contains(
+            "line-through\">-CNY 15.00</span><span class=\"text-red-600\">-CNY 5.00</span>"
+        ),
+        "{over_bills_html}"
+    );
+    assert!(
+        over_bills_html.contains(
+            "line-through\">+CNY 10.00</span><span class=\"text-green-600\">CNY 0.00</span>"
+        ),
+        "{over_bills_html}"
+    );
+    let merch_detail_html = app
+        .get(&format!("/bills/{merch_sale_id}"))
         .await
         .text()
         .await
         .unwrap();
     assert!(
-        tiny_detail_html.contains("抵扣后净支出 <span class=\"text-red-600\">-CNY 5.00</span>"),
-        "{tiny_detail_html}"
+        merch_detail_html.contains("text-green-600\">+CNY 55.00</div>"),
+        "{merch_detail_html}"
+    );
+    let loss_detail_html = app
+        .get(&format!("/bills/{loss_ship_id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        loss_detail_html.contains("text-red-600\">-CNY 5.00</div>"),
+        "{loss_detail_html}"
+    );
+    // 统计页合计：原闲鱼 148 + 反挂售卖 55 = +203.00 收入；退货运费净亏 = -5.00 支出
+    let final_stats_html = app
+        .get("/statistics?start_date=2026-10-01&end_date=2026-10-31")
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        final_stats_html.contains("+CNY 203.00"),
+        "{final_stats_html}"
+    );
+    assert!(final_stats_html.contains("-CNY 5.00"), "{final_stats_html}");
+    // 微信账户汇总：148 + 55 = +203.00（跨账户反挂子单也能准确算入微信收入！）
+    let wechat_final_html = app
+        .get(&format!("/accounts/{wechat}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        wechat_final_html.contains("+CNY 203.00"),
+        "{wechat_final_html}"
     );
     let _ = shipping_id;
 }

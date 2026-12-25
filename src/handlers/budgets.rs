@@ -177,19 +177,20 @@ pub(crate) async fn current_statuses(
     let bills = bill::Entity::find().all(&state.db).await.map_err(err500)?;
     let refunds = super::refunds::RefundTotals::new(dek, &bills);
     for item in bills {
-        if item.kind != "expense" {
-            continue;
-        }
         let date = time_zone.date(item.happened_at);
         if date > today || date < month_start.min(week_start).min(today) {
             continue;
         }
-        let amount = refunds
-            .converted_amount(dek, &item, &account_currencies, &default_currency, &rates)
-            .map_err(err500)?;
-        if amount == 0 {
+        let Some(flow) = refunds
+            .converted_effective_flow(&item, &account_currencies, &default_currency, &rates)
+            .map_err(err500)?
+        else {
+            continue;
+        };
+        if flow.kind != super::refunds::EffectiveKind::Expense {
             continue;
         }
+        let amount = flow.cents;
         if date == today {
             daily_used = daily_used
                 .checked_add(amount)

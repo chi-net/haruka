@@ -23,10 +23,45 @@ type HandlerResult<T> = Result<T, (StatusCode, String)>;
 const TIME_FMT: &str = "%Y-%m-%dT%H:%M";
 const REFUND_CATEGORY: &str = "退款收入";
 
-/// Refunds and offset children remain real cash flows, while statistics offset them against the linked parent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EffectiveKind {
+    Income,
+    Expense,
+}
+
+impl EffectiveKind {
+    fn from_bill_kind(kind: &str) -> Option<Self> {
+        match kind {
+            "income" => Some(Self::Income),
+            "expense" => Some(Self::Expense),
+            _ => None,
+        }
+    }
+
+    fn opposite(self) -> Self {
+        match self {
+            Self::Income => Self::Expense,
+            Self::Expense => Self::Income,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EffectiveFlow {
+    pub(crate) kind: EffectiveKind,
+    pub(crate) cents: i64,
+}
+
+struct BillNode {
+    account_id: i64,
+    raw_cents: i64,
+}
+
+/// Refunds and offset children remain real cash flows, while statistics net each group into its real direction.
 pub(crate) struct RefundTotals {
+    nodes: HashMap<i64, BillNode>,
     refunded: HashMap<i64, i64>,
-    offset_children: HashMap<i64, Vec<(i64, i64, i64)>>,
+    offset_children: HashMap<i64, Vec<i64>>,
 }
 
 impl RefundTotals {
@@ -34,75 +69,158 @@ impl RefundTotals {
         dek: &crypto::Dek,
         bills: impl IntoIterator<Item = &'a bill::Model>,
     ) -> Self {
+        let mut nodes = HashMap::new();
         let mut refunded = HashMap::new();
-        let mut offset_children: HashMap<i64, Vec<(i64, i64, i64)>> = HashMap::new();
+        let mut offset_children: HashMap<i64, Vec<i64>> = HashMap::new();
         for item in bills {
+            let cents = crypto::decrypt_cents(dek, &item.amount);
+            if EffectiveKind::from_bill_kind(&item.kind).is_some() {
+                nodes.insert(
+                    item.id,
+                    BillNode {
+                        account_id: item.account_id,
+                        raw_cents: cents,
+                    },
+                );
+            }
             if let Some(original) = item.refund_of_bill_id {
                 let total = refunded.entry(original).or_insert(0_i64);
-                *total = total.saturating_add(crypto::decrypt_cents(dek, &item.amount));
+                *total = total.saturating_add(cents);
             } else if let Some(parent) = item.aa_of_bill_id {
                 if matches!(item.kind.as_str(), "income" | "expense") {
-                    offset_children.entry(parent).or_default().push((
-                        item.id,
-                        item.account_id,
-                        crypto::decrypt_cents(dek, &item.amount),
-                    ));
+                    offset_children.entry(parent).or_default().push(item.id);
                 }
             }
         }
         Self {
+            nodes,
             refunded,
             offset_children,
         }
     }
 
-    fn child_effective_cents(&self, child_id: i64, raw_cents: i64) -> i64 {
-        let refunded = self.refunded.get(&child_id).copied().unwrap_or(0);
-        raw_cents.saturating_sub(refunded).max(0)
+    fn effective_raw_cents(&self, bill_id: i64) -> i64 {
+        let raw = self.nodes.get(&bill_id).map(|n| n.raw_cents).unwrap_or(0);
+        let refunded = self.refunded.get(&bill_id).copied().unwrap_or(0);
+        raw.saturating_sub(refunded).max(0)
     }
 
-    pub(crate) fn amount(&self, dek: &crypto::Dek, item: &bill::Model) -> i64 {
-        if item.refund_of_bill_id.is_some()
-            || item.aa_of_bill_id.is_some()
-            || !matches!(item.kind.as_str(), "income" | "expense")
-        {
-            return 0;
-        }
-        let amount = crypto::decrypt_cents(dek, &item.amount);
-        let refund_total = self.refunded.get(&item.id).copied().unwrap_or(0);
+    fn parent_native_signed_net(&self, parent_id: i64) -> i64 {
         let child_total = self
             .offset_children
-            .get(&item.id)
-            .map(|items| {
-                items.iter().fold(0_i64, |acc, &(cid, _, raw)| {
-                    acc.saturating_add(self.child_effective_cents(cid, raw))
+            .get(&parent_id)
+            .map(|ids| {
+                ids.iter().fold(0_i64, |acc, &cid| {
+                    acc.saturating_add(self.effective_raw_cents(cid))
                 })
             })
             .unwrap_or(0);
-        amount
-            .saturating_sub(refund_total)
+        self.effective_raw_cents(parent_id)
             .saturating_sub(child_total)
-            .max(0)
     }
 
-    /// Converts the net bill amount to default currency, offsetting refunds and same-currency
-    /// linked children in native cents first and subtracting cross-currency children after conversion.
-    pub(crate) fn converted_amount(
+    fn parent_same_currency_signed_net(
         &self,
-        dek: &crypto::Dek,
-        item: &bill::Model,
+        parent_id: i64,
+        account_currencies: &HashMap<i64, String>,
+        default_currency: &str,
+    ) -> Option<i64> {
+        let parent = self.nodes.get(&parent_id)?;
+        let parent_currency = account_currencies
+            .get(&parent.account_id)
+            .map(String::as_str)
+            .unwrap_or(default_currency);
+        let mut child_total = 0_i64;
+        if let Some(children) = self.offset_children.get(&parent_id) {
+            for &child_id in children {
+                let child = self.nodes.get(&child_id)?;
+                let child_currency = account_currencies
+                    .get(&child.account_id)
+                    .map(String::as_str)
+                    .unwrap_or(default_currency);
+                if child_currency != parent_currency {
+                    return None;
+                }
+                child_total = child_total.saturating_add(self.effective_raw_cents(child_id));
+            }
+        }
+        Some(
+            self.effective_raw_cents(parent_id)
+                .saturating_sub(child_total),
+        )
+    }
+
+    fn parent_converted_signed_net(
+        &self,
+        parent_id: i64,
         account_currencies: &HashMap<i64, String>,
         default_currency: &str,
         rates: &currency::RateTable,
     ) -> Result<i64, String> {
-        if item.refund_of_bill_id.is_some()
-            || item.aa_of_bill_id.is_some()
-            || !matches!(item.kind.as_str(), "income" | "expense")
-        {
+        let Some(parent) = self.nodes.get(&parent_id) else {
             return Ok(0);
+        };
+        let parent_currency = account_currencies
+            .get(&parent.account_id)
+            .map(String::as_str)
+            .unwrap_or(default_currency);
+        let mut same_currency_children = 0_i64;
+        let mut cross_currency_children_default = 0_i64;
+        if let Some(children) = self.offset_children.get(&parent_id) {
+            for &child_id in children {
+                let Some(child) = self.nodes.get(&child_id) else {
+                    continue;
+                };
+                let eff = self.effective_raw_cents(child_id);
+                let child_currency = account_currencies
+                    .get(&child.account_id)
+                    .map(String::as_str)
+                    .unwrap_or(default_currency);
+                if child_currency == parent_currency {
+                    same_currency_children = same_currency_children.saturating_add(eff);
+                } else {
+                    let converted = rates.convert(eff, child_currency)?;
+                    cross_currency_children_default =
+                        cross_currency_children_default.saturating_add(converted);
+                }
+            }
         }
-        self.converted_signed_net(dek, item, account_currencies, default_currency, rates)
-            .map(|net| net.max(0))
+        let native_signed = self
+            .effective_raw_cents(parent_id)
+            .saturating_sub(same_currency_children);
+        let converted_native = rates.convert(native_signed, parent_currency)?;
+        Ok(converted_native.saturating_sub(cross_currency_children_default))
+    }
+
+    fn resolve_parent_flow(
+        &self,
+        parent_id: i64,
+        parent_kind: EffectiveKind,
+        signed: i64,
+    ) -> Option<EffectiveFlow> {
+        if signed > 0 {
+            Some(EffectiveFlow {
+                kind: parent_kind,
+                cents: signed,
+            })
+        } else if signed < 0 {
+            let child_count = self
+                .offset_children
+                .get(&parent_id)
+                .map(Vec::len)
+                .unwrap_or(0);
+            if child_count == 1 {
+                // 1 对 1 方向翻转时，净结果自动归属到金额更大的唯一子账单。
+                None
+            } else {
+                Some(EffectiveFlow {
+                    kind: parent_kind.opposite(),
+                    cents: -signed,
+                })
+            }
+        } else {
+            None
+        }
     }
 
     pub(crate) fn has_offset_children(&self, bill_id: i64) -> bool {
@@ -113,89 +231,142 @@ impl RefundTotals {
         self.refunded.contains_key(&bill_id) || self.offset_children.contains_key(&bill_id)
     }
 
-    pub(crate) fn same_currency_signed_net(
-        &self,
-        dek: &crypto::Dek,
-        item: &bill::Model,
-        account_currencies: &HashMap<i64, String>,
-        default_currency: &str,
-    ) -> Option<i64> {
-        let bill_currency = account_currencies
-            .get(&item.account_id)
-            .map(String::as_str)
-            .unwrap_or(default_currency);
-        let mut same_currency_children = 0_i64;
-        if let Some(children) = self.offset_children.get(&item.id) {
-            for &(child_id, child_account_id, raw_cents) in children {
-                let child_currency = account_currencies
-                    .get(&child_account_id)
-                    .map(String::as_str)
-                    .unwrap_or(default_currency);
-                if child_currency != bill_currency {
-                    return None;
-                }
-                same_currency_children = same_currency_children
-                    .saturating_add(self.child_effective_cents(child_id, raw_cents));
-            }
+    pub(crate) fn is_offset_or_refund_participant(&self, item: &bill::Model) -> bool {
+        item.refund_of_bill_id.is_some()
+            || item.aa_of_bill_id.is_some()
+            || self.has_any_offsets(item.id)
+    }
+
+    pub(crate) fn effective_flow(&self, item: &bill::Model) -> Option<EffectiveFlow> {
+        if item.refund_of_bill_id.is_some() {
+            return None;
         }
-        let refund_total = self.refunded.get(&item.id).copied().unwrap_or(0);
-        let amount = crypto::decrypt_cents(dek, &item.amount);
-        Some(
-            amount
-                .saturating_sub(refund_total)
-                .saturating_sub(same_currency_children),
-        )
+        let item_kind = EffectiveKind::from_bill_kind(&item.kind)?;
+        if let Some(parent_id) = item.aa_of_bill_id {
+            let is_one_to_one = self
+                .offset_children
+                .get(&parent_id)
+                .is_some_and(|children| children.len() == 1)
+                && self.nodes.contains_key(&parent_id);
+            if !is_one_to_one {
+                return None;
+            }
+            let parent_signed = self.parent_native_signed_net(parent_id);
+            if parent_signed < 0 {
+                Some(EffectiveFlow {
+                    kind: item_kind,
+                    cents: -parent_signed,
+                })
+            } else {
+                None
+            }
+        } else {
+            let signed = self.parent_native_signed_net(item.id);
+            self.resolve_parent_flow(item.id, item_kind, signed)
+        }
     }
 
-    pub(crate) fn same_currency_net(
+    /// Returns `Some(flow)` if all bills in this bill's group share one currency; `None` if cross-currency.
+    pub(crate) fn same_currency_effective_flow(
         &self,
-        dek: &crypto::Dek,
         item: &bill::Model,
         account_currencies: &HashMap<i64, String>,
         default_currency: &str,
-    ) -> Option<i64> {
-        self.same_currency_signed_net(dek, item, account_currencies, default_currency)
-            .map(|net| net.max(0))
+    ) -> Option<Option<EffectiveFlow>> {
+        if item.refund_of_bill_id.is_some() {
+            return Some(None);
+        }
+        let Some(item_kind) = EffectiveKind::from_bill_kind(&item.kind) else {
+            return Some(None);
+        };
+        if let Some(parent_id) = item.aa_of_bill_id {
+            let is_one_to_one = self
+                .offset_children
+                .get(&parent_id)
+                .is_some_and(|children| children.len() == 1)
+                && self.nodes.contains_key(&parent_id);
+            if !is_one_to_one {
+                return Some(None);
+            }
+            let parent_signed = self.parent_same_currency_signed_net(
+                parent_id,
+                account_currencies,
+                default_currency,
+            )?;
+            if parent_signed < 0 {
+                Some(Some(EffectiveFlow {
+                    kind: item_kind,
+                    cents: -parent_signed,
+                }))
+            } else {
+                Some(None)
+            }
+        } else {
+            let signed = self.parent_same_currency_signed_net(
+                item.id,
+                account_currencies,
+                default_currency,
+            )?;
+            Some(self.resolve_parent_flow(item.id, item_kind, signed))
+        }
     }
 
-    /// Returns the signed net amount converted to default currency (negative means offsets exceeded the original amount).
-    pub(crate) fn converted_signed_net(
+    pub(crate) fn converted_effective_flow(
         &self,
-        dek: &crypto::Dek,
         item: &bill::Model,
         account_currencies: &HashMap<i64, String>,
         default_currency: &str,
         rates: &currency::RateTable,
-    ) -> Result<i64, String> {
-        let bill_currency = account_currencies
-            .get(&item.account_id)
-            .map(String::as_str)
-            .unwrap_or(default_currency);
-        let amount = crypto::decrypt_cents(dek, &item.amount);
-        let refund_total = self.refunded.get(&item.id).copied().unwrap_or(0);
-        let mut same_currency_children = 0_i64;
-        let mut cross_currency_children_default = 0_i64;
-        if let Some(children) = self.offset_children.get(&item.id) {
-            for &(child_id, child_account_id, raw_cents) in children {
-                let effective = self.child_effective_cents(child_id, raw_cents);
-                let child_currency = account_currencies
-                    .get(&child_account_id)
-                    .map(String::as_str)
-                    .unwrap_or(default_currency);
-                if child_currency == bill_currency {
-                    same_currency_children = same_currency_children.saturating_add(effective);
-                } else {
-                    let converted = rates.convert(effective, child_currency)?;
-                    cross_currency_children_default =
-                        cross_currency_children_default.saturating_add(converted);
-                }
-            }
+    ) -> Result<Option<EffectiveFlow>, String> {
+        if item.refund_of_bill_id.is_some() {
+            return Ok(None);
         }
-        let native_signed = amount
-            .saturating_sub(refund_total)
-            .saturating_sub(same_currency_children);
-        let converted_native = rates.convert(native_signed, bill_currency)?;
-        Ok(converted_native.saturating_sub(cross_currency_children_default))
+        let Some(item_kind) = EffectiveKind::from_bill_kind(&item.kind) else {
+            return Ok(None);
+        };
+        if let Some(parent_id) = item.aa_of_bill_id {
+            let is_one_to_one = self
+                .offset_children
+                .get(&parent_id)
+                .is_some_and(|children| children.len() == 1)
+                && self.nodes.contains_key(&parent_id);
+            if !is_one_to_one {
+                return Ok(None);
+            }
+            let parent_signed = self.parent_converted_signed_net(
+                parent_id,
+                account_currencies,
+                default_currency,
+                rates,
+            )?;
+            if parent_signed < 0 {
+                Ok(Some(EffectiveFlow {
+                    kind: item_kind,
+                    cents: -parent_signed,
+                }))
+            } else {
+                Ok(None)
+            }
+        } else {
+            let signed = self.parent_converted_signed_net(
+                item.id,
+                account_currencies,
+                default_currency,
+                rates,
+            )?;
+            Ok(self.resolve_parent_flow(item.id, item_kind, signed))
+        }
+    }
+
+    pub(crate) fn same_currency_net(
+        &self,
+        _dek: &crypto::Dek,
+        item: &bill::Model,
+        account_currencies: &HashMap<i64, String>,
+        default_currency: &str,
+    ) -> Option<i64> {
+        self.parent_same_currency_signed_net(item.id, account_currencies, default_currency)
+            .map(|net| net.max(0))
     }
 
     pub(crate) fn status(&self, dek: &crypto::Dek, item: &bill::Model) -> &'static str {

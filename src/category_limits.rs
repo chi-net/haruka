@@ -153,11 +153,17 @@ pub(crate) fn statuses<'a>(
     let bills: Vec<_> = bills.into_iter().collect();
     let refunds = crate::handlers::refunds::RefundTotals::new(dek, bills.iter().copied());
     for bill in bills {
-        if bill.kind != "expense"
-            || bill.aa_of_bill_id.is_some()
-            || refunds.status(dek, bill) == "已退款"
-            || (refunds.has_offset_children(bill.id) && refunds.amount(dek, bill) == 0)
-        {
+        if refunds.is_offset_or_refund_participant(bill) {
+            if !matches!(
+                refunds.effective_flow(bill),
+                Some(crate::handlers::refunds::EffectiveFlow {
+                    kind: crate::handlers::refunds::EffectiveKind::Expense,
+                    cents,
+                }) if cents > 0
+            ) {
+                continue;
+            }
+        } else if bill.kind != "expense" {
             continue;
         }
         let Some(id) = bill.category_id.filter(|id| *id > 0) else {

@@ -57,9 +57,7 @@ pub(crate) struct LedgerRow {
     pub(crate) note: String,
     pub(crate) amount: String,
     pub(crate) aa_net_amount: String,
-    pub(crate) aa_surplus_amount: String,
-    pub(crate) aa_surplus_class: String,
-    pub(crate) aa_surplus_label: String,
+    pub(crate) aa_net_class: String,
     pub(crate) money_class: String,
     pub(crate) edit_url: String,
     pub(crate) share_url: String,
@@ -93,45 +91,37 @@ impl LedgerRow {
     }
 }
 
-fn format_offset_display(
-    incoming: bool,
-    signed_net: i64,
+fn format_effective_display(
+    flow: Option<super::refunds::EffectiveFlow>,
+    original_incoming: bool,
     net_currency: &str,
-) -> (String, String, String, String) {
-    if signed_net < 0 {
-        if incoming {
+) -> (String, String) {
+    match flow {
+        Some(flow) => {
+            let is_income = flow.kind == super::refunds::EffectiveKind::Income;
             (
-                currency::format(0, net_currency),
-                format!("-{}", currency::format(-signed_net, net_currency)),
-                "text-red-600".into(),
-                "抵扣后净支出".into(),
-            )
-        } else {
-            (
-                currency::format(0, net_currency),
-                format!("+{}", currency::format(-signed_net, net_currency)),
-                "text-green-600".into(),
-                "抵扣后净收入".into(),
+                format!(
+                    "{}{}",
+                    if is_income { "+" } else { "-" },
+                    currency::format(flow.cents, net_currency)
+                ),
+                if is_income {
+                    "text-green-600"
+                } else {
+                    "text-red-600"
+                }
+                .into(),
             )
         }
-    } else if signed_net == 0 {
-        (
+        None => (
             currency::format(0, net_currency),
-            String::new(),
-            String::new(),
-            String::new(),
-        )
-    } else {
-        (
-            format!(
-                "{}{}",
-                if incoming { "+" } else { "-" },
-                currency::format(signed_net, net_currency)
-            ),
-            String::new(),
-            String::new(),
-            String::new(),
-        )
+            if original_incoming {
+                "text-green-600"
+            } else {
+                "text-red-600"
+            }
+            .into(),
+        ),
     }
 }
 
@@ -297,10 +287,8 @@ struct BillDetailTemplate {
     note: String,
     amount: String,
     aa_net_amount: String,
+    aa_net_class: String,
     aa_net_label: String,
-    aa_surplus_amount: String,
-    aa_surplus_class: String,
-    aa_surplus_label: String,
     refund_summary: String,
     money_class: String,
     edit_url: String,
@@ -1079,45 +1067,47 @@ async fn ledger_rows(
             .get(&bill.account_id)
             .map(String::as_str)
             .unwrap_or(&default_currency);
-        let converted = refunds
-            .converted_amount(dek, &bill, &account_currencies, &default_currency, &rates)
+        let effective_flow = refunds
+            .converted_effective_flow(&bill, &account_currencies, &default_currency, &rates)
             .map_err(err500)?;
+        let converted = effective_flow.map(|f| f.cents).unwrap_or(0);
         if summarize {
-            if let Some(summary) = period_summary.as_deref_mut() {
+            if let (Some(summary), Some(flow)) = (period_summary.as_deref_mut(), effective_flow) {
+                let eff_incoming = flow.kind == super::refunds::EffectiveKind::Income;
                 if in_month {
-                    let total = if incoming {
+                    let total = if eff_incoming {
                         &mut summary.month_income
                     } else {
                         &mut summary.month_expense
                     };
                     *total = total
-                        .checked_add(converted)
+                        .checked_add(flow.cents)
                         .ok_or_else(|| err500("汇总金额超出范围"))?;
-                    if !incoming && bill.is_food {
+                    if !eff_incoming && bill.is_food {
                         summary.food_expense = summary
                             .food_expense
-                            .checked_add(converted)
+                            .checked_add(flow.cents)
                             .ok_or_else(|| err500("汇总金额超出范围"))?;
                     }
                 }
                 if in_week {
-                    let total = if incoming {
+                    let total = if eff_incoming {
                         &mut summary.week_income
                     } else {
                         &mut summary.week_expense
                     };
                     *total = total
-                        .checked_add(converted)
+                        .checked_add(flow.cents)
                         .ok_or_else(|| err500("汇总金额超出范围"))?;
                 }
                 if in_day {
-                    let total = if incoming {
+                    let total = if eff_incoming {
                         &mut summary.day_income
                     } else {
                         &mut summary.day_expense
                     };
                     *total = total
-                        .checked_add(converted)
+                        .checked_add(flow.cents)
                         .ok_or_else(|| err500("汇总金额超出范围"))?;
                 }
             }
@@ -1128,35 +1118,19 @@ async fn ledger_rows(
         let automatic_fee = transfer_fee_bill_ids.contains(&bill.id)
             || investment_fee_bill_ids.contains(&bill.id)
             || installment_fee_bill_ids.contains(&bill.id);
-        let (aa_net_amount, aa_surplus_amount, aa_surplus_class, aa_surplus_label) =
-            if bill.aa_of_bill_id.is_some() || bill.refund_of_bill_id.is_some() {
-                (
-                    currency::format(0, bill_currency),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                )
-            } else if refunds.has_any_offsets(bill.id) {
-                let (signed_net, net_currency) = if let Some(same_net) = refunds
-                    .same_currency_signed_net(dek, &bill, &account_currencies, &default_currency)
-                {
-                    (same_net, bill_currency)
-                } else {
-                    let signed = refunds
-                        .converted_signed_net(
-                            dek,
-                            &bill,
-                            &account_currencies,
-                            &default_currency,
-                            &rates,
-                        )
-                        .map_err(err500)?;
-                    (signed, default_currency.as_str())
-                };
-                format_offset_display(incoming, signed_net, net_currency)
-            } else {
-                (String::new(), String::new(), String::new(), String::new())
+        let (aa_net_amount, aa_net_class) = if refunds.is_offset_or_refund_participant(&bill) {
+            let (display_flow, net_currency) = match refunds.same_currency_effective_flow(
+                &bill,
+                &account_currencies,
+                &default_currency,
+            ) {
+                Some(flow) => (flow, bill_currency),
+                None => (effective_flow, default_currency.as_str()),
             };
+            format_effective_display(display_flow, incoming, net_currency)
+        } else {
+            (String::new(), String::new())
+        };
         let account_name = account_names
             .get(&bill.account_id)
             .cloned()
@@ -1200,9 +1174,7 @@ async fn ledger_rows(
                 currency::format(amount, bill_currency)
             ),
             aa_net_amount,
-            aa_surplus_amount,
-            aa_surplus_class,
-            aa_surplus_label,
+            aa_net_class,
             money_class: if incoming {
                 "text-green-600"
             } else {
@@ -1375,9 +1347,7 @@ async fn ledger_rows(
                 )
             },
             aa_net_amount: String::new(),
-            aa_surplus_amount: String::new(),
-            aa_surplus_class: String::new(),
-            aa_surplus_label: String::new(),
+            aa_net_class: String::new(),
             money_class: "text-blue-600".into(),
             edit_url: format!("/transfers/{}/edit", transfer.id),
             share_url: String::new(),
@@ -1444,9 +1414,7 @@ async fn ledger_rows(
                 currency::format(amount, record_currency)
             ),
             aa_net_amount: String::new(),
-            aa_surplus_amount: String::new(),
-            aa_surplus_class: String::new(),
-            aa_surplus_label: String::new(),
+            aa_net_class: String::new(),
             money_class: if incoming {
                 "text-green-600"
             } else {
@@ -1512,9 +1480,7 @@ async fn ledger_rows(
             ),
             amount: currency::format(to_balance, adjustment_currency),
             aa_net_amount: String::new(),
-            aa_surplus_amount: String::new(),
-            aa_surplus_class: String::new(),
-            aa_surplus_label: String::new(),
+            aa_net_class: String::new(),
             money_class: "text-amber-700".into(),
             edit_url: String::new(),
             share_url: String::new(),
@@ -2764,16 +2730,29 @@ pub async fn detail(
         None => None,
     };
 
-    let aa_child_expense_ids: Vec<i64> = aa_children_models
+    let aa_parent_siblings = match b.aa_of_bill_id {
+        Some(parent_id) => bill::Entity::find()
+            .filter(bill::Column::AaOfBillId.eq(parent_id))
+            .filter(bill::Column::Id.ne(b.id))
+            .all(&state.db)
+            .await
+            .map_err(err500)?,
+        None => Vec::new(),
+    };
+    let mut related_expense_ids: Vec<i64> = aa_children_models
         .iter()
+        .chain(aa_parent_siblings.iter())
+        .chain(aa_parent_model.iter())
         .filter(|item| item.kind == "expense")
         .map(|item| item.id)
         .collect();
-    let aa_child_refunds = if aa_child_expense_ids.is_empty() {
+    related_expense_ids.sort_unstable();
+    related_expense_ids.dedup();
+    let aa_child_refunds = if related_expense_ids.is_empty() {
         Vec::new()
     } else {
         bill::Entity::find()
-            .filter(bill::Column::RefundOfBillId.is_in(aa_child_expense_ids))
+            .filter(bill::Column::RefundOfBillId.is_in(related_expense_ids))
             .all(&state.db)
             .await
             .map_err(err500)?
@@ -2783,6 +2762,8 @@ pub async fn detail(
         std::iter::once(&b)
             .chain(refund_children_models.iter())
             .chain(aa_children_models.iter())
+            .chain(aa_parent_model.iter())
+            .chain(aa_parent_siblings.iter())
             .chain(aa_child_refunds.iter()),
     );
     let incoming = b.kind == "income";
@@ -2803,52 +2784,69 @@ pub async fn detail(
         String::new()
     };
 
-    let (aa_net_amount, aa_surplus_amount, aa_surplus_class, aa_surplus_label) =
-        if b.aa_of_bill_id.is_some() || b.refund_of_bill_id.is_some() {
-            (
-                currency::format(0, &bill_currency),
-                String::new(),
-                String::new(),
-                String::new(),
-            )
-        } else if refunds.has_any_offsets(b.id) {
-            let signed_net = if let Some(same_net) =
-                refunds.same_currency_signed_net(&dek, &b, &account_currencies, &bill_currency)
-            {
-                same_net
-            } else {
-                let mut needed = HashSet::new();
-                needed.insert(bill_currency.clone());
-                for child in &aa_children_models {
-                    if let Some(code) = account_currencies.get(&child.account_id) {
-                        needed.insert(code.clone());
+    let (aa_net_amount, aa_net_class, detail_flow) = if refunds.is_offset_or_refund_participant(&b)
+    {
+        let (flow, net_currency) =
+            match refunds.same_currency_effective_flow(&b, &account_currencies, &bill_currency) {
+                Some(flow) => (flow, bill_currency.as_str()),
+                None => {
+                    let mut needed = HashSet::new();
+                    needed.insert(bill_currency.clone());
+                    for rel in aa_children_models
+                        .iter()
+                        .chain(aa_parent_model.iter())
+                        .chain(aa_parent_siblings.iter())
+                    {
+                        if let Some(code) = account_currencies.get(&rel.account_id) {
+                            needed.insert(code.clone());
+                        }
                     }
-                }
-                if let Ok(rates) =
-                    currency::RateTable::load(&state, needed, &bill_currency, time_zone.today())
-                        .await
-                {
-                    refunds
-                        .converted_signed_net(&dek, &b, &account_currencies, &bill_currency, &rates)
-                        .unwrap_or_else(|_| refunds.amount(&dek, &b))
-                } else {
-                    refunds.amount(&dek, &b)
+                    let flow = if let Ok(rates) =
+                        currency::RateTable::load(&state, needed, &bill_currency, time_zone.today())
+                            .await
+                    {
+                        refunds
+                            .converted_effective_flow(
+                                &b,
+                                &account_currencies,
+                                &bill_currency,
+                                &rates,
+                            )
+                            .unwrap_or_else(|_| refunds.effective_flow(&b))
+                    } else {
+                        refunds.effective_flow(&b)
+                    };
+                    (flow, bill_currency.as_str())
                 }
             };
-            format_offset_display(incoming, signed_net, &bill_currency)
-        } else {
-            (String::new(), String::new(), String::new(), String::new())
-        };
+        let (text, cls) = format_effective_display(flow, incoming, net_currency);
+        (text, cls, flow)
+    } else {
+        (String::new(), String::new(), None)
+    };
     let aa_net_label = if b.refund_of_bill_id.is_some() {
         "已抵扣至原支出"
-    } else if b.aa_of_bill_id.is_some() {
+    } else if detail_flow.is_none() && b.aa_of_bill_id.is_some() {
         "已抵扣至母账单"
-    } else if incoming {
-        "抵扣后净入账"
-    } else if !aa_children_models.is_empty() {
-        "抵扣后自付"
+    } else if detail_flow.is_none() && !aa_children_models.is_empty() {
+        "已全额抵扣"
+    } else if detail_flow.is_none() {
+        "已全额退款"
+    } else if let Some(flow) = detail_flow {
+        match (incoming, flow.kind) {
+            (false, super::refunds::EffectiveKind::Income) => "抵扣后净收入",
+            (true, super::refunds::EffectiveKind::Expense) => "抵扣后净支出",
+            (true, super::refunds::EffectiveKind::Income) => "抵扣后净入账",
+            (false, super::refunds::EffectiveKind::Expense) => {
+                if !aa_children_models.is_empty() || b.aa_of_bill_id.is_some() {
+                    "抵扣后自付"
+                } else {
+                    "退款后净支出"
+                }
+            }
+        }
     } else {
-        "退款后净支出"
+        ""
     }
     .to_string();
 
@@ -3012,10 +3010,8 @@ pub async fn detail(
             currency::format(amount_cents, &bill_currency)
         ),
         aa_net_amount,
+        aa_net_class,
         aa_net_label,
-        aa_surplus_amount,
-        aa_surplus_class,
-        aa_surplus_label,
         refund_summary,
         money_class: if incoming {
             "text-green-600"

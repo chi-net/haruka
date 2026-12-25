@@ -982,38 +982,58 @@ pub async fn detail(
         .iter()
         .map(|item| (item.id, item.currency.clone()))
         .collect();
-    let offset_parent_ids: Vec<i64> = account_bills
+    let mut related_parent_ids: HashSet<i64> = account_bills
         .iter()
         .filter(|item| item.is_aa)
         .map(|item| item.id)
         .collect();
-    let cross_account_offset_children = if offset_parent_ids.is_empty() {
+    for item in &account_bills {
+        if let Some(pid) = item.aa_of_bill_id {
+            related_parent_ids.insert(pid);
+        }
+    }
+    let related_parent_vec: Vec<i64> = related_parent_ids.iter().copied().collect();
+    let cross_account_parents = if related_parent_vec.is_empty() {
         Vec::new()
     } else {
         bill::Entity::find()
-            .filter(bill::Column::AaOfBillId.is_in(offset_parent_ids))
+            .filter(bill::Column::Id.is_in(related_parent_vec.clone()))
             .filter(bill::Column::AccountId.ne(id))
             .all(&state.db)
             .await
             .map_err(err500)?
     };
-    let cross_expense_child_ids: Vec<i64> = cross_account_offset_children
-        .iter()
-        .filter(|item| item.kind == "expense")
-        .map(|item| item.id)
-        .collect();
-    let cross_child_refunds = if cross_expense_child_ids.is_empty() {
+    let cross_account_offset_children = if related_parent_vec.is_empty() {
         Vec::new()
     } else {
         bill::Entity::find()
-            .filter(bill::Column::RefundOfBillId.is_in(cross_expense_child_ids))
+            .filter(bill::Column::AaOfBillId.is_in(related_parent_vec))
+            .filter(bill::Column::AccountId.ne(id))
+            .all(&state.db)
+            .await
+            .map_err(err500)?
+    };
+    let cross_expense_ids: Vec<i64> = cross_account_parents
+        .iter()
+        .chain(cross_account_offset_children.iter())
+        .filter(|item| item.kind == "expense")
+        .map(|item| item.id)
+        .collect();
+    let cross_child_refunds = if cross_expense_ids.is_empty() {
+        Vec::new()
+    } else {
+        bill::Entity::find()
+            .filter(bill::Column::RefundOfBillId.is_in(cross_expense_ids))
             .all(&state.db)
             .await
             .map_err(err500)?
     };
     let mut cross_currencies = HashSet::new();
-    for child in &cross_account_offset_children {
-        if let Some(curr) = account_currencies.get(&child.account_id) {
+    for related in cross_account_parents
+        .iter()
+        .chain(cross_account_offset_children.iter())
+    {
+        if let Some(curr) = account_currencies.get(&related.account_id) {
             if curr != &account.currency {
                 cross_currencies.insert(curr.clone());
             }
@@ -1038,29 +1058,38 @@ pub async fn detail(
         &dek,
         account_bills
             .iter()
+            .chain(cross_account_parents.iter())
             .chain(cross_account_offset_children.iter())
             .chain(cross_child_refunds.iter()),
     );
     for item in &account_bills {
-        let amount = if item.aa_of_bill_id.is_none()
-            && item.refund_of_bill_id.is_none()
-            && refunds.has_any_offsets(item.id)
-        {
-            if let Some(same_net) =
-                refunds.same_currency_net(&dek, item, &account_currencies, &account.currency)
-            {
-                same_net
-            } else if let Some(ref rates) = aa_rates {
-                refunds
-                    .converted_amount(&dek, item, &account_currencies, &account.currency, rates)
-                    .map_err(err500)?
-            } else {
-                refunds.amount(&dek, item)
+        let flow = match refunds.same_currency_effective_flow(
+            item,
+            &account_currencies,
+            &account.currency,
+        ) {
+            Some(flow) => flow,
+            None => {
+                if let Some(ref rates) = aa_rates {
+                    refunds
+                        .converted_effective_flow(
+                            item,
+                            &account_currencies,
+                            &account.currency,
+                            rates,
+                        )
+                        .map_err(err500)?
+                } else {
+                    refunds.effective_flow(item)
+                }
             }
-        } else {
-            refunds.amount(&dek, item)
         };
-        let total = if item.kind == "income" {
+        let Some(flow) = flow else {
+            continue;
+        };
+        let amount = flow.cents;
+        let is_income = flow.kind == super::refunds::EffectiveKind::Income;
+        let total = if is_income {
             &mut total_income
         } else {
             &mut total_expense
@@ -1070,7 +1099,7 @@ pub async fn detail(
             .ok_or_else(|| err500("账户收支汇总金额超出范围"))?;
         let date = time_zone.date(item.happened_at);
         if date >= month_start && date <= today {
-            let monthly = if item.kind == "income" {
+            let monthly = if is_income {
                 &mut month_income
             } else {
                 &mut month_expense

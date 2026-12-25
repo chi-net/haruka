@@ -1093,13 +1093,14 @@ pub async fn show(
     let mut month_income = 0i64;
     let mut month_expense = 0i64;
     for bill in &bills {
-        let amount = refunds
-            .converted_amount(&dek, bill, &account_currencies, &default_currency, &rates)
-            .map_err(err500)?;
-        if amount == 0 {
+        let Some(flow) = refunds
+            .converted_effective_flow(bill, &account_currencies, &default_currency, &rates)
+            .map_err(err500)?
+        else {
             continue;
-        }
-        let is_income = bill.kind == "income";
+        };
+        let is_income = flow.kind == super::refunds::EffectiveKind::Income;
+        let amount = flow.cents;
         let target = if is_income {
             &mut total_income
         } else {
