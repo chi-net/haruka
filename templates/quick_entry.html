@@ -318,8 +318,8 @@
     </details>
     </div>
   </div>
-  <dialog id="quick-metro-dialog" class="m-auto w-[96vw] max-w-4xl rounded-xl border border-gray-200 bg-white p-0 text-gray-900 shadow-2xl backdrop:bg-black/50">
-    <div class="flex flex-col max-h-[88vh]">
+  <dialog id="quick-metro-dialog" class="m-auto w-[96vw] max-w-5xl rounded-xl border border-gray-200 bg-white p-0 text-gray-900 shadow-2xl backdrop:bg-black/50">
+    <div class="flex flex-col max-h-[90vh]">
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-4 py-3">
         <div class="flex flex-wrap items-center gap-2">
           <h3 class="text-sm font-semibold text-gray-900">地铁选站</h3>
@@ -339,7 +339,7 @@
         <div id="metro-search-results" hidden class="hidden max-h-24 flex-wrap gap-1.5 overflow-y-auto pt-0.5"></div>
         <p id="metro-status" class="break-words text-xs text-gray-500" aria-live="polite"></p>
       </div>
-      <div class="relative flex-1 overflow-hidden bg-gray-50" style="min-height: 440px; height: 58vh;">
+      <div class="relative overflow-hidden bg-gray-50" style="height: min(64vh, 640px); min-height: 460px;">
         <div class="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-lg border border-gray-200 bg-white p-1 shadow-sm">
           <button id="metro-zoom-out" type="button" title="缩小" class="rounded px-2 py-0.5 text-xs font-medium text-gray-700 hover:bg-gray-100">−</button>
           <span id="metro-zoom-label" class="min-w-[3.2rem] text-center font-mono text-[11px] text-gray-500">100%</span>
@@ -349,7 +349,7 @@
         <div class="pointer-events-none absolute bottom-2.5 left-3 z-10 rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-500 shadow-sm">
           滚轮或双击放大查看密集站点 · 拖拽平移
         </div>
-        <svg id="metro-svg" class="h-full w-full cursor-grab select-none touch-none active:cursor-grabbing" role="img" aria-label="地铁线路图"></svg>
+        <svg id="metro-svg" class="absolute inset-0 block h-full w-full cursor-grab select-none touch-none active:cursor-grabbing" role="img" aria-label="地铁线路图"></svg>
       </div>
     </div>
   </dialog>
@@ -888,11 +888,34 @@
   let hoverLayer = null;
   let hoveredStation = null;
   let startStation = '';
+  let rawBounds = null;
   let baseBox = { x: 0, y: 0, w: 1000, h: 700 };
   let viewBox = { x: 0, y: 0, w: 1000, h: 700 };
   let dragging = false;
   let moved = false;
   let dragStart = { x: 0, y: 0, vx: 0, vy: 0 };
+
+  const computeBaseBox = () => {
+    if (!rawBounds) return { x: 0, y: 0, w: 1000, h: 700 };
+    const { minX, minY, maxX, maxY } = rawBounds;
+    const spanX = Math.max(maxX - minX, 100);
+    const spanY = Math.max(maxY - minY, 100);
+    const pad = Math.max(spanX, spanY) * 0.045;
+    let bw = spanX + pad * 2;
+    let bh = spanY + pad * 2;
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const aspect = rect.width / rect.height;
+      if (bw / bh < aspect) {
+        bw = bh * aspect;
+      } else {
+        bh = bw / aspect;
+      }
+    }
+    return { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh };
+  };
 
   const getPxScale = () => {
     const rect = svg.getBoundingClientRect();
@@ -1177,29 +1200,15 @@
     }));
     uniqueStations = [...stationsList].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
     if (!Number.isFinite(minX)) {
+      rawBounds = null;
       baseBox = { x: 0, y: 0, w: 1000, h: 700 };
       viewBox = { ...baseBox };
       applyViewBox(false);
       setPickedHint();
       return;
     }
-    const spanX = Math.max(maxX - minX, 100);
-    const spanY = Math.max(maxY - minY, 100);
-    const pad = Math.max(spanX, spanY) * 0.08;
-    let bw = spanX + pad * 2;
-    let bh = spanY + pad * 2;
-    const cx = (minX + maxX) / 2;
-    const cy = (minY + maxY) / 2;
-    const rect = svg.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      const aspect = rect.width / rect.height;
-      if (bw / bh < aspect) {
-        bw = bh * aspect;
-      } else {
-        bh = bw / aspect;
-      }
-    }
-    baseBox = { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh };
+    rawBounds = { minX, minY, maxX, maxY };
+    baseBox = computeBaseBox();
     viewBox = { ...baseBox };
 
     const linesGroup = document.createElementNS(SVG_NS, 'g');
@@ -1382,7 +1391,20 @@
 
   if (typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(() => {
-      if (dialog.open && stationItems.length) updateVisualScale();
+      if (!dialog.open || !stationItems.length) return;
+      const wasAtFit = Math.abs(viewBox.w - baseBox.w) < 1 && Math.abs(viewBox.h - baseBox.h) < 1;
+      const oldBaseW = baseBox.w;
+      const center = { x: viewBox.x + viewBox.w / 2, y: viewBox.y + viewBox.h / 2 };
+      const zoom = oldBaseW / Math.max(viewBox.w, 1);
+      baseBox = computeBaseBox();
+      if (wasAtFit) {
+        viewBox = { ...baseBox };
+      } else {
+        const nw = baseBox.w / zoom;
+        const nh = baseBox.h / zoom;
+        viewBox = { x: center.x - nw / 2, y: center.y - nh / 2, w: nw, h: nh };
+      }
+      applyViewBox(true);
     }).observe(svg);
   }
   darkMedia?.addEventListener?.('change', () => {
@@ -1391,7 +1413,7 @@
 
   zoomInBtn?.addEventListener('click', () => zoomAt(0.7));
   zoomOutBtn?.addEventListener('click', () => zoomAt(1.4));
-  zoomResetBtn?.addEventListener('click', () => { viewBox = { ...baseBox }; applyViewBox(true); });
+  zoomResetBtn?.addEventListener('click', () => { baseBox = computeBaseBox(); viewBox = { ...baseBox }; applyViewBox(true); });
   resetPickBtn?.addEventListener('click', () => { startStation = ''; setPickedHint(); });
   searchInput?.addEventListener('input', renderSearchResults);
   citySelect.addEventListener('change', () => loadMap(citySelect.value, false));
