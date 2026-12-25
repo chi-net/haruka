@@ -17,6 +17,9 @@ pub struct Model {
     #[sea_orm(default_value = "")]
     pub fee_amount: String,
     pub fee_bill_id: Option<i64>,
+    /// "transfer" | "topup"
+    #[sea_orm(default_value = "transfer")]
+    pub kind: String,
     pub note: String,
     pub happened_at: DateTime,
     pub created_at: DateTimeUtc,

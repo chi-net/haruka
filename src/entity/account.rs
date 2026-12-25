@@ -22,6 +22,9 @@ pub struct Model {
     /// Default outgoing transfer fee in integer basis points, encrypted with the DEK.
     #[sea_orm(default_value = "")]
     pub transfer_fee_rate_bps: String,
+    /// Plaintext flag indicating a stored_value account is a transit card (restricts expense category to 交通).
+    #[sea_orm(default_value = false)]
+    pub is_transit_card: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

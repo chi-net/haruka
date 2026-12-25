@@ -979,6 +979,7 @@ mod tests {
                     last_calibrated_at: None,
                     sms_names: String::new(),
                     transfer_fee_rate_bps: String::new(),
+                    is_transit_card: false,
                 },
                 detail: account_detail::Model {
                     account_id: 1,
@@ -1031,6 +1032,7 @@ mod tests {
                 fee_rate_bps: String::new(),
                 fee_amount: String::new(),
                 fee_bill_id: None,
+                kind: "transfer".into(),
                 note: String::new(),
                 happened_at: time(when),
                 created_at: time(when).and_utc(),

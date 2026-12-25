@@ -5,10 +5,11 @@
   </div>
   <noscript>{% include "quick_entry_fallback.html" %}</noscript>
   <div id="quick-entry-enhanced" hidden>
-    <div class="mb-4 grid grid-cols-5 gap-2" role="group" aria-label="记账类型">
+    <div class="mb-4 grid grid-cols-3 gap-2 sm:grid-cols-6" role="group" aria-label="记账类型">
       <button type="button" data-quick-mode="expense" aria-pressed="true" class="rounded-lg border border-blue-600 bg-blue-50 px-2 py-2 text-sm font-medium text-blue-700">支出</button>
       <button type="button" data-quick-mode="income" aria-pressed="false" class="rounded-lg border border-gray-200 px-2 py-2 text-sm text-gray-600">收入</button>
       <button type="button" data-quick-mode="transfer" aria-pressed="false" class="rounded-lg border border-gray-200 px-2 py-2 text-sm text-gray-600">转账</button>
+      <button type="button" data-quick-mode="topup" aria-pressed="false" class="rounded-lg border border-gray-200 px-2 py-2 text-sm text-gray-600">充值</button>
       <button type="button" data-quick-mode="repayment" aria-pressed="false" class="rounded-lg border border-gray-200 px-2 py-2 text-sm text-gray-600">还款</button>
       <button type="button" data-quick-mode="savings" aria-pressed="false" class="rounded-lg border border-gray-200 px-2 py-2 text-sm text-gray-600">攒钱</button>
     </div>
@@ -21,13 +22,13 @@
             <label for="quick-bill-account" class="text-xs font-medium text-gray-500">账户</label>
             <span data-account-balance-for="quick-bill-account" class="text-xs text-gray-400" aria-live="polite">正在读取余额…</span>
           </div>
-          <select id="quick-bill-account" name="account_id" required tabindex="-1" class="sr-only">{% for a in accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
+          <select id="quick-bill-account" name="account_id" required tabindex="-1" class="sr-only">{% for a in accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}" data-transit-card="{% if a.is_transit_card %}1{% else %}0{% endif %}">{{ a.name }}</option>{% endfor %}</select>
           <div data-quick-chips-for="quick-bill-account" class="flex flex-wrap items-center gap-1.5" role="group" aria-label="账户选择">
             {% for a in quick_bill_accounts %}<button type="button" data-chip-value="{{ a.id }}" class="rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ a.name }}</button>{% endfor %}
             <select data-chip-other aria-label="其他账户" hidden class="hidden max-w-full rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-blue-300"></select>
           </div>
         </div>
-        <div class="space-y-1.5">
+        <div id="quick-bill-category-wrap" class="space-y-1.5">
           <div class="flex items-center gap-2">
             <label for="quick-bill-category" class="text-xs font-medium text-gray-500">分类</label>
           </div>
@@ -37,6 +38,34 @@
             {% for c in quick_income_categories %}<button type="button" data-chip-value="{{ c.name }}" data-chip-kind="income" hidden class="hidden rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ c.name }}</button>{% endfor %}
             <select data-chip-other aria-label="其他分类" hidden class="hidden max-w-full rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 hover:border-blue-300"></select>
           </div>
+        </div>
+        <div id="quick-transit-panel" hidden class="hidden space-y-2.5 rounded-lg border border-gray-200 bg-gray-50 p-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-medium text-gray-700">出行方式</span>
+            <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="出行方式">
+              <button type="button" data-transit-mode="subway" aria-pressed="true" class="rounded-md border border-blue-600 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">地铁</button>
+              <button type="button" data-transit-mode="bus" aria-pressed="false" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300">公交</button>
+              <button type="button" data-transit-mode="intercity" aria-pressed="false" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300">城际铁路</button>
+              <button type="button" data-transit-mode="other" aria-pressed="false" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300">其他</button>
+            </div>
+          </div>
+          <div id="quick-transit-subway-fields" class="flex flex-wrap items-center gap-2">
+            <input id="quick-transit-sub-from" type="text" list="transit-subway-stations" placeholder="起始站" class="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <button id="quick-transit-sub-swap" type="button" title="互换起终点" aria-label="互换起终点" class="shrink-0 rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-600 hover:border-blue-300 hover:text-blue-700">⇄</button>
+            <input id="quick-transit-sub-to" type="text" list="transit-subway-stations" placeholder="终点站" class="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <button id="quick-metro-open" type="button" class="shrink-0 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100">打开地铁图</button>
+          </div>
+          <div id="quick-transit-bus-fields" hidden class="hidden">
+            <input id="quick-transit-bus-line" type="text" list="transit-bus-lines" placeholder="输入公交线路，如 302路" class="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+          </div>
+          <div id="quick-transit-rail-fields" hidden class="hidden flex-wrap items-center gap-2">
+            <input id="quick-transit-rail-from" type="text" list="transit-rail-stations" placeholder="起始站" class="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <button id="quick-transit-rail-swap" type="button" title="互换起终点" aria-label="互换起终点" class="shrink-0 rounded-md border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-600 hover:border-blue-300 hover:text-blue-700">⇄</button>
+            <input id="quick-transit-rail-to" type="text" list="transit-rail-stations" placeholder="终点站" class="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+          </div>
+          <datalist id="transit-bus-lines">{% for item in transit_bus_lines %}<option value="{{ item }}">{% endfor %}</datalist>
+          <datalist id="transit-subway-stations">{% for item in transit_subway_stations %}<option value="{{ item }}">{% endfor %}</datalist>
+          <datalist id="transit-rail-stations">{% for item in transit_rail_stations %}<option value="{{ item }}">{% endfor %}</datalist>
         </div>
       </fieldset>
       <fieldset data-quick-fields="transfer" disabled hidden class="hidden grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2">
@@ -62,6 +91,26 @@
           </div>
           <p data-account-balance-for="quick-transfer-to" class="break-words text-xs text-gray-400" aria-live="polite">正在读取余额…</p>
           <p class="break-words text-xs text-gray-500">不能转入信用账户；有溢缴款的信用卡可转出。</p>
+        </div>
+      </fieldset>
+      <fieldset data-quick-fields="topup" disabled hidden class="hidden grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2">
+        <div class="min-w-0 space-y-1.5">
+          <label for="quick-topup-to" class="block text-xs font-medium text-gray-500">充值到（储值卡）</label>
+          <select id="quick-topup-to" name="to_account_id" required tabindex="-1" class="sr-only">{% for a in stored_value_accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
+          <div data-quick-chips-for="quick-topup-to" class="flex flex-wrap items-center gap-1.5" role="group" aria-label="储值卡选择">
+            {% for a in quick_topup_to_accounts %}<button type="button" data-chip-value="{{ a.id }}" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ a.name }}</button>{% endfor %}
+            <select data-chip-other aria-label="其他储值卡" hidden class="hidden max-w-full rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300"></select>
+          </div>
+          <p data-account-balance-for="quick-topup-to" class="break-words text-xs text-gray-400" aria-live="polite">正在读取余额…</p>
+        </div>
+        <div class="min-w-0 space-y-1.5">
+          <label for="quick-topup-from" class="block text-xs font-medium text-gray-500">付款账户（支持花呗 / 信用卡）</label>
+          <select id="quick-topup-from" name="from_account_id" required tabindex="-1" class="sr-only">{% for a in accounts %}<option value="{{ a.id }}" data-kind="{{ a.kind }}" data-currency="{{ a.currency }}">{{ a.name }}</option>{% endfor %}</select>
+          <div data-quick-chips-for="quick-topup-from" class="flex flex-wrap items-center gap-1.5" role="group" aria-label="付款账户选择">
+            {% for a in quick_bill_accounts %}<button type="button" data-chip-value="{{ a.id }}" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50">{{ a.name }}</button>{% endfor %}
+            <select data-chip-other aria-label="其他付款账户" hidden class="hidden max-w-full rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:border-blue-300"></select>
+          </div>
+          <p data-account-balance-for="quick-topup-from" class="break-words text-xs text-gray-400" aria-live="polite">正在读取余额…</p>
         </div>
       </fieldset>
       <fieldset data-quick-fields="repayment" disabled hidden class="hidden grid min-w-0 grid-cols-1 gap-3.5 sm:grid-cols-2">
@@ -172,6 +221,16 @@
           </div>
         </div>
       </fieldset>
+      <fieldset data-quick-fields="topup" disabled hidden class="hidden min-w-0">
+        <div class="rounded-lg border border-gray-200 bg-gray-50 p-3 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label id="quick-topup-to-amount-label" for="quick-topup-to-amount" class="text-xs font-medium text-gray-600">实际到账</label>
+            <button id="quick-topup-sync-btn" type="button" hidden class="hidden text-xs text-blue-600 hover:underline">重置为与实际支付一致</button>
+          </div>
+          <input id="quick-topup-to-amount" name="to_amount" type="number" step="0.01" min="0.01" required placeholder="默认与实际支付一致，可修改" class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-base font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500">
+          <p id="quick-topup-diff-preview" class="break-words text-xs text-gray-500" aria-live="polite">默认与实际支付一致，仅做账户间充值，不重复计入收支。</p>
+        </div>
+      </fieldset>
       <fieldset data-quick-fields="bill" class="min-w-0">
         <div id="quick-installment-toggle-field" class="hidden rounded-lg border border-gray-200 p-3">
             <label class="inline-flex items-center gap-2 text-sm"><input id="quick-use-installment" type="checkbox" name="use_installment" value="true"> 将这笔支出设置为分期</label>
@@ -259,6 +318,37 @@
     </details>
     </div>
   </div>
+  <dialog id="quick-metro-dialog" class="m-auto w-[96vw] max-w-4xl rounded-xl border border-gray-200 bg-white p-0 text-gray-900 shadow-2xl backdrop:bg-black/50">
+    <div class="flex flex-col max-h-[88vh]">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-4 py-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="text-sm font-semibold text-gray-900">地铁选站</h3>
+          <select id="metro-city-select" aria-label="选择城市" class="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-800"></select>
+          <button id="metro-refresh-btn" type="button" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">刷新</button>
+          <button id="metro-upload-btn" type="button" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">上传 JSON</button>
+          <input id="metro-upload-file" type="file" accept=".json,application/json" class="hidden">
+        </div>
+        <button id="metro-close-btn" type="button" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-50">关闭</button>
+      </div>
+      <div class="space-y-2 border-b border-gray-100 bg-gray-50 px-4 py-2.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <input id="metro-search" type="search" placeholder="搜索站点名称…" class="min-w-0 flex-1 rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500">
+          <span id="metro-picked-hint" class="text-xs font-medium text-blue-700">点击地图或搜索结果选择起始站</span>
+          <button id="metro-reset-pick" type="button" hidden class="hidden rounded border border-gray-200 bg-white px-2 py-1 text-xs text-gray-600 hover:bg-gray-100">重选起点</button>
+        </div>
+        <div id="metro-search-results" hidden class="hidden max-h-24 flex-wrap gap-1.5 overflow-y-auto pt-0.5"></div>
+        <p id="metro-status" class="break-words text-xs text-gray-500" aria-live="polite"></p>
+      </div>
+      <div class="relative flex-1 overflow-hidden bg-slate-50" style="min-height: 420px; height: 55vh;">
+        <div class="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-lg border border-gray-200 bg-white/95 p-1 shadow-sm">
+          <button id="metro-zoom-out" type="button" title="缩小" class="rounded px-2 py-0.5 text-xs font-medium text-gray-700 hover:bg-gray-100">−</button>
+          <button id="metro-zoom-reset" type="button" title="重置视图" class="rounded px-2 py-0.5 text-xs text-gray-600 hover:bg-gray-100">重置</button>
+          <button id="metro-zoom-in" type="button" title="放大" class="rounded px-2 py-0.5 text-xs font-medium text-gray-700 hover:bg-gray-100">+</button>
+        </div>
+        <svg id="metro-svg" class="h-full w-full cursor-grab select-none touch-none active:cursor-grabbing" role="img" aria-label="地铁线路图"></svg>
+      </div>
+    </div>
+  </dialog>
 </section>
 
 <script>
@@ -368,11 +458,16 @@
   });
   const updateAvailable = () => {
     const family = form.dataset.quickForm;
-    const account = document.getElementById(({ transfer: 'quick-transfer-from', repayment: 'quick-repayment-to', savings: 'quick-savings-project' })[family] || 'quick-bill-account');
+    const account = document.getElementById(({ transfer: 'quick-transfer-from', topup: 'quick-topup-from', repayment: 'quick-repayment-to', savings: 'quick-savings-project' })[family] || 'quick-bill-account');
     let message = account.options.length ? '' : '请先创建可用的资金账户。';
     if (family === 'transfer') {
       if (!account.value || account.selectedOptions[0]?.disabled) message = root.dataset.transferSourceUnavailable || '请选择可用的转出账户；信用卡仅可转出现有正余额。';
       else if (!Array.from(document.getElementById('quick-transfer-to').options).some(option => !option.disabled && option.value !== account.value)) message = '需要另一个非信用资金账户作为转入账户。';
+    }
+    if (family === 'topup') {
+      const topupTo = document.getElementById('quick-topup-to');
+      if (!topupTo || !topupTo.options.length) message = '请先在账户页创建一个储值卡账户。';
+      else if (!account.value || account.selectedOptions[0]?.disabled || account.value === topupTo.value) message = '需要另一个账户作为充值付款账户。';
     }
     if (family === 'repayment') message = root.dataset.repaymentUnavailable || '';
     if (family === 'savings') {
@@ -387,16 +482,16 @@
     buttons.forEach(button => button.disabled = busy);
     form.inert = busy;
     const currency = account.selectedOptions[0]?.dataset.currency || '';
-    const label = family === 'transfer' ? '转出金额' : family === 'repayment' ? (document.getElementById('quick-repayment-mode').value === 'minimum' ? '最低还款额' : '还款金额') : family === 'savings' ? '存入金额' : '金额';
+    const label = family === 'transfer' ? '转出金额' : family === 'topup' ? '实际支付' : family === 'repayment' ? (document.getElementById('quick-repayment-mode').value === 'minimum' ? '最低还款额' : '还款金额') : family === 'savings' ? '存入金额' : '金额';
     amountLabel.textContent = `${label}${currency ? `（${currency}）` : ''}`;
     syncChips();
   };
   const selectMode = mode => {
-    if (root.dataset.submitting === 'true' || !['expense', 'income', 'transfer', 'repayment', 'savings'].includes(mode)) return;
+    if (root.dataset.submitting === 'true' || !['expense', 'income', 'transfer', 'topup', 'repayment', 'savings'].includes(mode)) return;
     const family = mode === 'expense' || mode === 'income' ? 'bill' : mode;
     root.dataset.mode = mode;
     form.dataset.quickForm = family;
-    form.action = ({ bill: '/bills', transfer: '/transfers', repayment: '/repayments', savings: '/savings/deposit' })[family];
+    form.action = ({ bill: '/bills', transfer: '/transfers', topup: '/transfers/topup', repayment: '/repayments', savings: '/savings/deposit' })[family];
     root.querySelectorAll('[data-quick-fields]').forEach(fieldset => {
       const active = fieldset.dataset.quickFields === family;
       fieldset.disabled = !active;
@@ -418,7 +513,7 @@
       button.classList.toggle('text-gray-600', !active);
     });
     document.getElementById('quick-bill-tools').classList.toggle('hidden', family !== 'bill');
-    submit.textContent = ({ expense: '保存支出', income: '保存收入', transfer: '确认转账', repayment: '确认记录还款', savings: '确认存入攒钱' })[mode];
+    submit.textContent = ({ expense: '保存支出', income: '保存收入', transfer: '确认转账', topup: '保存充值', repayment: '确认记录还款', savings: '确认存入攒钱' })[mode];
     if (family === 'bill') {
       kind.value = mode;
       kind.dispatchEvent(new Event('change', { bubbles: true }));
@@ -500,24 +595,620 @@
   }, 30000);
 })();
 (() => {
+  const root = document.getElementById('quick-entry');
+  const form = document.getElementById('quick-form');
   const kind = document.getElementById('quick-bill-kind');
+  const account = document.getElementById('quick-bill-account');
   const category = document.getElementById('quick-bill-category');
-  if (!kind || !category) return;
+  const categoryWrap = document.getElementById('quick-bill-category-wrap');
+  const transitPanel = document.getElementById('quick-transit-panel');
+  const noteInput = document.getElementById('quick-note');
+  const transitButtons = Array.from(document.querySelectorAll('[data-transit-mode]'));
+  const busFields = document.getElementById('quick-transit-bus-fields');
+  const subwayFields = document.getElementById('quick-transit-subway-fields');
+  const railFields = document.getElementById('quick-transit-rail-fields');
+  const busLine = document.getElementById('quick-transit-bus-line');
+  const subFrom = document.getElementById('quick-transit-sub-from');
+  const subTo = document.getElementById('quick-transit-sub-to');
+  const subSwap = document.getElementById('quick-transit-sub-swap');
+  const railFrom = document.getElementById('quick-transit-rail-from');
+  const railTo = document.getElementById('quick-transit-rail-to');
+  const railSwap = document.getElementById('quick-transit-rail-swap');
+  if (!root || !form || !kind || !account || !category) return;
+  let transitMode = 'subway';
+  let lastAutoNote = '';
+  const isTransitExpense = () =>
+    form.dataset.quickForm === 'bill' &&
+    kind.value === 'expense' &&
+    account.selectedOptions[0]?.dataset.transitCard === '1';
+  const formatAutoNote = () => {
+    if (transitMode === 'bus') {
+      const val = (busLine?.value || '').trim();
+      return val ? `公交 (${val})` : '';
+    }
+    if (transitMode === 'subway') {
+      const a = (subFrom?.value || '').trim();
+      const b = (subTo?.value || '').trim();
+      if (a && b) return `地铁 (${a} - ${b})`;
+      if (a || b) return `地铁 (${a || b})`;
+      return '';
+    }
+    if (transitMode === 'intercity') {
+      const a = (railFrom?.value || '').trim();
+      const b = (railTo?.value || '').trim();
+      if (a && b) return `城际铁路 (${a} - ${b})`;
+      if (a || b) return `城际铁路 (${a || b})`;
+      return '';
+    }
+    return '';
+  };
+  const syncTransitNote = (switchingToOther = false) => {
+    if (!noteInput || !isTransitExpense()) return;
+    if (transitMode === 'other') {
+      if (switchingToOther && noteInput.value === lastAutoNote) {
+        noteInput.value = '';
+        lastAutoNote = '';
+      }
+      return;
+    }
+    const generated = formatAutoNote();
+    noteInput.value = generated;
+    lastAutoNote = generated;
+  };
+  const syncTransitModeUi = (switchingToOther = false) => {
+    transitButtons.forEach(btn => {
+      const active = btn.dataset.transitMode === transitMode;
+      btn.setAttribute('aria-pressed', String(active));
+      btn.classList.toggle('border-blue-600', active);
+      btn.classList.toggle('bg-blue-50', active);
+      btn.classList.toggle('text-blue-700', active);
+      btn.classList.toggle('font-medium', active);
+      btn.classList.toggle('border-gray-200', !active);
+      btn.classList.toggle('bg-white', !active);
+      btn.classList.toggle('text-gray-700', !active);
+    });
+    if (busFields) {
+      const show = transitMode === 'bus';
+      busFields.hidden = !show;
+      busFields.classList.toggle('hidden', !show);
+    }
+    if (subwayFields) {
+      const show = transitMode === 'subway';
+      subwayFields.hidden = !show;
+      subwayFields.classList.toggle('hidden', !show);
+      subwayFields.classList.toggle('flex', show);
+    }
+    if (railFields) {
+      const show = transitMode === 'intercity';
+      railFields.hidden = !show;
+      railFields.classList.toggle('hidden', !show);
+      railFields.classList.toggle('flex', show);
+    }
+    syncTransitNote(switchingToOther);
+  };
   const update = () => {
+    const transitOnly = isTransitExpense();
+    if (categoryWrap) {
+      categoryWrap.hidden = transitOnly;
+      categoryWrap.classList.toggle('hidden', transitOnly);
+    }
+    if (transitPanel) {
+      transitPanel.hidden = !transitOnly;
+      transitPanel.classList.toggle('hidden', !transitOnly);
+    }
     let first;
+    let preferred;
     let selectedVisible = false;
     for (const option of category.options) {
-      const visible = option.dataset.kind === kind.value;
+      const kindOk = option.dataset.kind === kind.value;
+      const transitOk = !transitOnly || option.value === '交通' || option.value.startsWith('交通-');
+      const visible = kindOk && transitOk;
       option.hidden = !visible;
       option.disabled = !visible;
       if (visible && !first) first = option;
+      if (visible && transitOnly && option.value === '交通') preferred = option;
       if (visible && option.selected) selectedVisible = true;
     }
-    if (!selectedVisible && first) first.selected = true;
-    document.getElementById('quick-entry').dispatchEvent(new Event('quick-entry-check'));
+    if (!selectedVisible && (preferred || first)) (preferred || first).selected = true;
+    if (transitOnly) syncTransitModeUi(false);
+    root.dispatchEvent(new Event('quick-entry-check'));
+  };
+  transitButtons.forEach(btn => btn.addEventListener('click', () => {
+    const next = btn.dataset.transitMode;
+    if (!next || next === transitMode) return;
+    transitMode = next;
+    syncTransitModeUi(next === 'other');
+    if (next === 'other' && noteInput) noteInput.focus();
+  }));
+  [busLine, subFrom, subTo, railFrom, railTo].forEach(input => {
+    if (input) input.addEventListener('input', () => syncTransitNote(false));
+  });
+  if (subSwap && subFrom && subTo) {
+    subSwap.addEventListener('click', () => {
+      [subFrom.value, subTo.value] = [subTo.value, subFrom.value];
+      syncTransitNote(false);
+    });
+  }
+  if (railSwap && railFrom && railTo) {
+    railSwap.addEventListener('click', () => {
+      [railFrom.value, railTo.value] = [railTo.value, railFrom.value];
+      syncTransitNote(false);
+    });
+  }
+  root.harukaResetTransitFields = () => {
+    [busLine, subFrom, subTo, railFrom, railTo].forEach(el => { if (el) el.value = ''; });
+    lastAutoNote = '';
+  };
+  root.harukaApplyMetroStations = (fromName, toName) => {
+    transitMode = 'subway';
+    if (subFrom) subFrom.value = fromName;
+    if (subTo) subTo.value = toName;
+    syncTransitModeUi(false);
   };
   kind.addEventListener('change', update);
+  account.addEventListener('change', update);
+  root.addEventListener('quick-mode-updated', update);
   update();
+})();
+(() => {
+  const root = document.getElementById('quick-entry');
+  const form = document.getElementById('quick-form');
+  const from = document.getElementById('quick-topup-from');
+  const to = document.getElementById('quick-topup-to');
+  const payAmount = document.getElementById('quick-transfer-amount');
+  const toAmount = document.getElementById('quick-topup-to-amount');
+  const toAmountLabel = document.getElementById('quick-topup-to-amount-label');
+  const syncBtn = document.getElementById('quick-topup-sync-btn');
+  const diffPreview = document.getElementById('quick-topup-diff-preview');
+  if (!root || !form || !from || !to || !payAmount || !toAmount || !toAmountLabel || !diffPreview) return;
+  let manualToAmount = false;
+  const maxCents = 9223372036854775807n;
+  const parseCents = value => {
+    const text = (value || '').trim();
+    if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(text)) return null;
+    const [whole, fraction = ''] = text.split('.');
+    const cents = BigInt(whole || '0') * 100n + BigInt(fraction.padEnd(2, '0'));
+    return cents <= maxCents ? cents : null;
+  };
+  const fmtCents = cents => `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
+  const isActive = () => form.dataset.quickForm === 'topup';
+  const ensureDistinctFrom = () => {
+    const toId = to.value;
+    let firstValid = null;
+    for (const opt of from.options) {
+      const same = Boolean(toId && opt.value === toId);
+      opt.disabled = same;
+      opt.hidden = same;
+      if (!same && !firstValid) firstValid = opt;
+    }
+    if ((!from.value || from.selectedOptions[0]?.disabled) && firstValid) {
+      from.value = firstValid.value;
+      from.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  };
+  const updatePreview = () => {
+    if (!isActive()) return;
+    ensureDistinctFrom();
+    const fromCur = from.selectedOptions[0]?.dataset.currency || '';
+    const toCur = to.selectedOptions[0]?.dataset.currency || '';
+    toAmountLabel.textContent = `实际到账${toCur ? `（${toCur}）` : ''}`;
+    if (!manualToAmount) toAmount.value = payAmount.value;
+    if (syncBtn) {
+      syncBtn.hidden = !manualToAmount;
+      syncBtn.classList.toggle('hidden', !manualToAmount);
+    }
+    const payCents = parseCents(payAmount.value);
+    const creditCents = parseCents(toAmount.value);
+    if (fromCur && toCur && fromCur !== toCur) {
+      diffPreview.className = 'break-words text-xs text-gray-500';
+      diffPreview.textContent = `跨币种充值：扣款 ${fromCur}，入账 ${toCur}，请按实际到账金额填写。`;
+      return;
+    }
+    if (payCents === null || creditCents === null) {
+      diffPreview.className = 'break-words text-xs text-gray-500';
+      diffPreview.textContent = '默认与实际支付一致，仅做账户间充值，不重复计入收支。';
+      return;
+    }
+    if (creditCents > payCents) {
+      diffPreview.className = 'break-words text-xs text-green-700';
+      diffPreview.textContent = `优惠 / 赠送 +${toCur} ${fmtCents(creditCents - payCents)}（实付 ${toCur} ${fmtCents(payCents)}，到账 ${toCur} ${fmtCents(creditCents)}）`;
+    } else if (creditCents < payCents) {
+      diffPreview.className = 'break-words text-xs text-amber-700';
+      diffPreview.textContent = `实付高于到账 ${toCur} ${fmtCents(payCents - creditCents)}（实付 ${toCur} ${fmtCents(payCents)}，到账 ${toCur} ${fmtCents(creditCents)}）`;
+    } else {
+      diffPreview.className = 'break-words text-xs text-gray-500';
+      diffPreview.textContent = '实际支付与到账一致，仅做账户间充值，不重复计入收支。';
+    }
+  };
+  payAmount.addEventListener('input', updatePreview);
+  toAmount.addEventListener('input', () => {
+    if (!isActive()) return;
+    manualToAmount = toAmount.value.trim() !== '' && toAmount.value !== payAmount.value;
+    updatePreview();
+  });
+  if (syncBtn) {
+    syncBtn.addEventListener('click', () => {
+      manualToAmount = false;
+      updatePreview();
+    });
+  }
+  to.addEventListener('change', () => {
+    ensureDistinctFrom();
+    updatePreview();
+    root.dispatchEvent(new Event('quick-entry-check'));
+  });
+  from.addEventListener('change', updatePreview);
+  root.addEventListener('quick-mode-updated', updatePreview);
+  root.harukaResetTopupFields = () => {
+    manualToAmount = false;
+    toAmount.value = '';
+    updatePreview();
+  };
+  ensureDistinctFrom();
+})();
+(() => {
+  const root = document.getElementById('quick-entry');
+  const dialog = document.getElementById('quick-metro-dialog');
+  const openBtn = document.getElementById('quick-metro-open');
+  const closeBtn = document.getElementById('metro-close-btn');
+  const citySelect = document.getElementById('metro-city-select');
+  const refreshBtn = document.getElementById('metro-refresh-btn');
+  const uploadBtn = document.getElementById('metro-upload-btn');
+  const uploadFile = document.getElementById('metro-upload-file');
+  const searchInput = document.getElementById('metro-search');
+  const searchResults = document.getElementById('metro-search-results');
+  const pickedHint = document.getElementById('metro-picked-hint');
+  const resetPickBtn = document.getElementById('metro-reset-pick');
+  const statusEl = document.getElementById('metro-status');
+  const svg = document.getElementById('metro-svg');
+  const zoomInBtn = document.getElementById('metro-zoom-in');
+  const zoomOutBtn = document.getElementById('metro-zoom-out');
+  const zoomResetBtn = document.getElementById('metro-zoom-reset');
+  if (!root || !dialog || !openBtn || !citySelect || !svg) return;
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const STORAGE_KEY = 'haruka_metro_city';
+  const SOURCE_LABEL = { amap: '高德源', community: '开源社区源', upload: '本地上传' };
+  let citiesLoaded = false;
+  let currentMap = null;
+  let uniqueStations = [];
+  let startStation = '';
+  let baseBox = { x: 0, y: 0, w: 1000, h: 700 };
+  let viewBox = { x: 0, y: 0, w: 1000, h: 700 };
+  let dragging = false;
+  let moved = false;
+  let dragStart = { x: 0, y: 0, vx: 0, vy: 0 };
+
+  const applyViewBox = () => {
+    svg.setAttribute('viewBox', `${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`);
+  };
+  const setPickedHint = () => {
+    if (startStation) {
+      pickedHint.textContent = `起点：${startStation} → 请选择终点站`;
+      resetPickBtn.hidden = false;
+      resetPickBtn.classList.remove('hidden');
+    } else {
+      pickedHint.textContent = '点击地图或搜索结果选择起始站';
+      resetPickBtn.hidden = true;
+      resetPickBtn.classList.add('hidden');
+    }
+    svg.querySelectorAll('[data-station-node]').forEach(node => {
+      const selected = node.dataset.stationNode === startStation;
+      const circle = node.querySelector('circle');
+      if (circle) {
+        circle.setAttribute('r', selected ? String(Number(circle.dataset.baseR || 4.5) * 1.55) : (circle.dataset.baseR || '4.5'));
+        circle.setAttribute('stroke', selected ? '#2563eb' : (circle.dataset.baseStroke || '#1f2937'));
+        circle.setAttribute('stroke-width', selected ? '3' : (circle.dataset.baseStrokeWidth || '1.5'));
+      }
+    });
+  };
+  const pickStation = name => {
+    if (!name) return;
+    if (!startStation) {
+      startStation = name;
+      setPickedHint();
+      return;
+    }
+    if (startStation === name) {
+      startStation = '';
+      setPickedHint();
+      return;
+    }
+    const chosenStart = startStation;
+    startStation = '';
+    setPickedHint();
+    if (root.harukaApplyMetroStations) root.harukaApplyMetroStations(chosenStart, name);
+    dialog.close();
+  };
+  const renderSearchResults = () => {
+    const q = (searchInput?.value || '').trim().toLowerCase();
+    searchResults.replaceChildren();
+    if (!q) {
+      searchResults.hidden = true;
+      searchResults.classList.add('hidden');
+      searchResults.classList.remove('flex');
+      return;
+    }
+    const hits = uniqueStations.filter(s => s.name.toLowerCase().includes(q)).slice(0, 24);
+    if (!hits.length) {
+      const empty = document.createElement('span');
+      empty.className = 'text-xs text-gray-400';
+      empty.textContent = '未找到匹配站点';
+      searchResults.append(empty);
+    } else {
+      for (const st of hits) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-2.5 py-0.5 text-xs text-gray-800 hover:border-blue-400 hover:bg-blue-50';
+        const dot = document.createElement('span');
+        dot.className = 'inline-block h-2 w-2 rounded-full';
+        dot.style.backgroundColor = st.color;
+        btn.append(dot, st.name);
+        btn.addEventListener('click', () => {
+          pickStation(st.name);
+          if (searchInput) {
+            searchInput.value = '';
+            renderSearchResults();
+          }
+        });
+        searchResults.append(btn);
+      }
+    }
+    searchResults.hidden = false;
+    searchResults.classList.remove('hidden');
+    searchResults.classList.add('flex');
+  };
+  const renderMap = payload => {
+    currentMap = payload.map;
+    startStation = '';
+    svg.replaceChildren();
+    const lines = currentMap?.lines || [];
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const stationMap = new Map();
+    for (const line of lines) {
+      for (const st of line.stations || []) {
+        if (!Number.isFinite(st.x) || !Number.isFinite(st.y)) continue;
+        if (st.x < minX) minX = st.x;
+        if (st.y < minY) minY = st.y;
+        if (st.x > maxX) maxX = st.x;
+        if (st.y > maxY) maxY = st.y;
+        if (st.name) {
+          const existing = stationMap.get(st.name);
+          if (!existing) {
+            stationMap.set(st.name, { name: st.name, x: st.x, y: st.y, color: line.color || '#3b82f6', transfer: !!st.transfer, count: 1 });
+          } else {
+            existing.count += 1;
+            existing.transfer = true;
+          }
+        }
+      }
+    }
+    uniqueStations = Array.from(stationMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
+    if (!Number.isFinite(minX)) {
+      baseBox = { x: 0, y: 0, w: 1000, h: 700 };
+      viewBox = { ...baseBox };
+      applyViewBox();
+      setPickedHint();
+      return;
+    }
+    const spanX = Math.max(maxX - minX, 100);
+    const spanY = Math.max(maxY - minY, 100);
+    const pad = Math.max(spanX, spanY) * 0.06;
+    baseBox = { x: minX - pad, y: minY - pad, w: spanX + pad * 2, h: spanY + pad * 2 };
+    viewBox = { ...baseBox };
+    applyViewBox();
+    const scaleUnit = Math.max(baseBox.w, baseBox.h) / 1000;
+    const strokeW = Math.max(1.8, 3.2 * scaleUnit);
+    const nodeR = Math.max(2.6, 4.2 * scaleUnit);
+    const fontSize = Math.max(6.5, 9.5 * scaleUnit);
+
+    const linesGroup = document.createElementNS(SVG_NS, 'g');
+    for (const line of lines) {
+      const pts = (line.stations || [])
+        .filter(st => Number.isFinite(st.x) && Number.isFinite(st.y))
+        .map(st => `${st.x},${st.y}`)
+        .join(' ');
+      if (!pts) continue;
+      const poly = document.createElementNS(SVG_NS, 'polyline');
+      poly.setAttribute('points', pts);
+      poly.setAttribute('fill', 'none');
+      poly.setAttribute('stroke', line.color || '#3b82f6');
+      poly.setAttribute('stroke-width', String(strokeW));
+      poly.setAttribute('stroke-linecap', 'round');
+      poly.setAttribute('stroke-linejoin', 'round');
+      poly.setAttribute('opacity', '0.9');
+      const title = document.createElementNS(SVG_NS, 'title');
+      title.textContent = line.name || '';
+      poly.append(title);
+      linesGroup.append(poly);
+    }
+    svg.append(linesGroup);
+
+    const stationsGroup = document.createElementNS(SVG_NS, 'g');
+    for (const st of uniqueStations) {
+      const g = document.createElementNS(SVG_NS, 'g');
+      g.dataset.stationNode = st.name;
+      g.style.cursor = 'pointer';
+      const circle = document.createElementNS(SVG_NS, 'circle');
+      const r = st.transfer ? nodeR * 1.25 : nodeR;
+      const stroke = st.transfer ? '#1e293b' : st.color;
+      const sw = st.transfer ? String(strokeW * 0.65) : String(strokeW * 0.55);
+      circle.setAttribute('cx', String(st.x));
+      circle.setAttribute('cy', String(st.y));
+      circle.setAttribute('r', String(r));
+      circle.setAttribute('fill', '#ffffff');
+      circle.setAttribute('stroke', stroke);
+      circle.setAttribute('stroke-width', sw);
+      circle.dataset.baseR = String(r);
+      circle.dataset.baseStroke = stroke;
+      circle.dataset.baseStrokeWidth = sw;
+      const label = document.createElementNS(SVG_NS, 'text');
+      label.setAttribute('x', String(st.x + r * 1.35));
+      label.setAttribute('y', String(st.y + fontSize * 0.35));
+      label.setAttribute('font-size', String(fontSize));
+      label.setAttribute('fill', '#1f2937');
+      label.setAttribute('paint-order', 'stroke');
+      label.setAttribute('stroke', '#ffffff');
+      label.setAttribute('stroke-width', String(fontSize * 0.3));
+      label.textContent = st.name;
+      g.append(circle, label);
+      g.addEventListener('click', event => {
+        if (moved) return;
+        event.stopPropagation();
+        pickStation(st.name);
+      });
+      stationsGroup.append(g);
+    }
+    svg.append(stationsGroup);
+    setPickedHint();
+    renderSearchResults();
+  };
+  const loadMap = async (code, refresh = false) => {
+    if (!code) return;
+    try { localStorage.setItem(STORAGE_KEY, code); } catch (_) {}
+    statusEl.className = 'break-words text-xs text-blue-600';
+    statusEl.textContent = refresh ? '正在从高德源更新地铁图（不可用时自动回退开源社区源）…' : '正在加载地铁图…';
+    try {
+      const resp = await fetch(`/metro/maps/${encodeURIComponent(code)}${refresh ? '?refresh=1' : ''}`, {
+        headers: { Accept: 'application/json' },
+        credentials: 'same-origin',
+        cache: 'no-store'
+      });
+      if (!resp.ok) {
+        const msg = window.harukaReadErrorResponse ? await window.harukaReadErrorResponse(resp) : `加载失败（HTTP ${resp.status}）`;
+        throw new Error(msg);
+      }
+      const data = await resp.json();
+      renderMap(data);
+      const srcName = SOURCE_LABEL[data.source] || data.source;
+      const baseText = `${data.map.city_name} · ${uniqueStations.length} 站 · 来源：${srcName}${data.updated_at ? ` · 更新：${data.updated_at}` : ''}`;
+      if (data.warning) {
+        statusEl.className = 'break-words text-xs text-amber-700';
+        statusEl.textContent = `${data.warning}（${baseText}）`;
+      } else {
+        statusEl.className = 'break-words text-xs text-gray-500';
+        statusEl.textContent = baseText;
+      }
+    } catch (error) {
+      svg.replaceChildren();
+      uniqueStations = [];
+      statusEl.className = 'break-words text-xs text-red-600';
+      statusEl.textContent = error.message;
+    }
+  };
+  const ensureCities = async () => {
+    if (citiesLoaded) return;
+    statusEl.className = 'break-words text-xs text-gray-500';
+    statusEl.textContent = '正在加载城市列表…';
+    const resp = await fetch('/metro/cities', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+    if (!resp.ok) throw new Error(`城市列表读取失败（HTTP ${resp.status}）`);
+    const list = await resp.json();
+    citySelect.replaceChildren();
+    let preferred = '';
+    try { preferred = localStorage.getItem(STORAGE_KEY) || ''; } catch (_) {}
+    let firstCached = '';
+    for (const item of list) {
+      const opt = document.createElement('option');
+      opt.value = item.code;
+      opt.textContent = item.cached ? `${item.name}（已缓存）` : item.name;
+      citySelect.append(opt);
+      if (item.cached && !firstCached) firstCached = item.code;
+    }
+    const target = list.some(i => i.code === preferred) ? preferred : (firstCached || list[0]?.code || '');
+    if (target) citySelect.value = target;
+    citiesLoaded = true;
+  };
+  const zoomBy = factor => {
+    const cx = viewBox.x + viewBox.w / 2;
+    const cy = viewBox.y + viewBox.h / 2;
+    const nw = Math.min(baseBox.w * 1.5, Math.max(baseBox.w / 8, viewBox.w * factor));
+    const nh = Math.min(baseBox.h * 1.5, Math.max(baseBox.h / 8, viewBox.h * factor));
+    viewBox = { x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh };
+    applyViewBox();
+  };
+  svg.addEventListener('wheel', event => {
+    event.preventDefault();
+    const factor = event.deltaY > 0 ? 1.18 : 0.85;
+    zoomBy(factor);
+  }, { passive: false });
+  svg.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    dragging = true;
+    moved = false;
+    dragStart = { x: event.clientX, y: event.clientY, vx: viewBox.x, vy: viewBox.y };
+  });
+  svg.addEventListener('pointermove', event => {
+    if (!dragging) return;
+    const dx = event.clientX - dragStart.x;
+    const dy = event.clientY - dragStart.y;
+    if (Math.hypot(dx, dy) > 5) moved = true;
+    if (!moved) return;
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    viewBox.x = dragStart.vx - (dx / rect.width) * viewBox.w;
+    viewBox.y = dragStart.vy - (dy / rect.height) * viewBox.h;
+    applyViewBox();
+  });
+  const stopDrag = () => { dragging = false; setTimeout(() => { moved = false; }, 0); };
+  svg.addEventListener('pointerup', stopDrag);
+  svg.addEventListener('pointerleave', stopDrag);
+  svg.addEventListener('pointercancel', stopDrag);
+
+  zoomInBtn?.addEventListener('click', () => zoomBy(0.75));
+  zoomOutBtn?.addEventListener('click', () => zoomBy(1.33));
+  zoomResetBtn?.addEventListener('click', () => { viewBox = { ...baseBox }; applyViewBox(); });
+  resetPickBtn?.addEventListener('click', () => { startStation = ''; setPickedHint(); });
+  searchInput?.addEventListener('input', renderSearchResults);
+  citySelect.addEventListener('change', () => loadMap(citySelect.value, false));
+  refreshBtn?.addEventListener('click', () => loadMap(citySelect.value, true));
+  uploadBtn?.addEventListener('click', () => uploadFile?.click());
+  uploadFile?.addEventListener('change', async () => {
+    const file = uploadFile.files?.[0];
+    uploadFile.value = '';
+    if (!file || !citySelect.value) return;
+    statusEl.className = 'break-words text-xs text-blue-600';
+    statusEl.textContent = `正在导入 ${file.name}…`;
+    try {
+      const text = await file.text();
+      const resp = await fetch(`/metro/maps/${encodeURIComponent(citySelect.value)}/upload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: text,
+        credentials: 'same-origin'
+      });
+      if (!resp.ok) {
+        const msg = window.harukaReadErrorResponse ? await window.harukaReadErrorResponse(resp) : `上传失败（HTTP ${resp.status}）`;
+        throw new Error(msg);
+      }
+      const data = await resp.json();
+      renderMap(data);
+      const selectedOpt = citySelect.selectedOptions[0];
+      if (selectedOpt && !selectedOpt.textContent.includes('已缓存')) {
+        selectedOpt.textContent = `${data.map.city_name}（已缓存）`;
+      }
+      statusEl.className = 'break-words text-xs text-green-700';
+      statusEl.textContent = `已导入 ${data.map.city_name} 地铁图（${uniqueStations.length} 站 · 本地上传，已持久缓存）。`;
+    } catch (error) {
+      statusEl.className = 'break-words text-xs text-red-600';
+      statusEl.textContent = error.message;
+    }
+  });
+  openBtn.addEventListener('click', async () => {
+    dialog.showModal();
+    try {
+      await ensureCities();
+      if (!currentMap || currentMap.city_code !== citySelect.value) {
+        await loadMap(citySelect.value, false);
+      }
+    } catch (error) {
+      statusEl.className = 'break-words text-xs text-red-600';
+      statusEl.textContent = error.message;
+    }
+  });
+  closeBtn?.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', event => {
+    if (event.target === dialog) dialog.close();
+  });
 })();
 (() => {
   const root = document.getElementById('quick-entry');
@@ -1272,7 +1963,7 @@
   root.addEventListener('quick-mode-updated', () => {
     ++fillRequest;
     updateAllBalance();
-    if (quickForm.dataset.quickForm === 'transfer') refreshAllBalances();
+    if (quickForm.dataset.quickForm === 'transfer' || quickForm.dataset.quickForm === 'topup') refreshAllBalances();
   });
   allBalance.addEventListener('click', async () => {
     if (allBalance.disabled || quickForm.dataset.quickForm !== 'transfer') return;
@@ -1304,6 +1995,12 @@
     if (form.dataset.quickForm === 'transfer') {
       form.dispatchEvent(new Event('quick-transfer-reset'));
       if (amount) amount.dispatchEvent(new Event('input'));
+    }
+    if (form.dataset.quickForm === 'topup' && root.harukaResetTopupFields) {
+      root.harukaResetTopupFields();
+    }
+    if (form.dataset.quickForm === 'bill' && root.harukaResetTransitFields) {
+      root.harukaResetTransitFields();
     }
     const aaToggle = form.querySelector('#quick-is-aa');
     if (aaToggle) {

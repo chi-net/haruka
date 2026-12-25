@@ -726,6 +726,14 @@ async fn main() {
             get(handlers::dashboard::redirect).post(handlers::transfers::create),
         )
         .route("/transfers/quote", get(handlers::transfers::quote))
+        .route("/transfers/topup", post(handlers::transfers::create_topup))
+        .route("/metro/cities", get(handlers::metro::cities))
+        .route("/metro/maps/{city_code}", get(handlers::metro::get_map))
+        .route(
+            "/metro/maps/{city_code}/upload",
+            post(handlers::metro::upload_map)
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
         .route(
             "/transfers/{id}/edit",
             get(handlers::transfers::edit_time_form).post(handlers::transfers::update_time),

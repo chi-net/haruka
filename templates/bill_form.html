@@ -25,9 +25,9 @@
   </div>
   <div>
     <label class="block text-sm text-gray-600 mb-1">账户</label>
-    <select name="account_id" class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+    <select id="bill-account" name="account_id" class="w-full border border-gray-300 rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
       {% for a in accounts %}
-      <option value="{{ a.id }}" {% if a.id == account_id %}selected{% endif %}>{{ a.name }}</option>
+      <option value="{{ a.id }}" data-transit-card="{% if a.is_transit_card %}1{% else %}0{% endif %}" {% if a.id == account_id %}selected{% endif %}>{{ a.name }}</option>
       {% endfor %}
     </select>
   </div>
@@ -100,6 +100,7 @@
 <script>
 (() => {
   const category = document.getElementById('bill-category');
+  const accountSelect = document.getElementById('bill-account');
   const kinds = document.querySelectorAll('input[name="kind"]');
   const parentSection = document.getElementById('bill-offset-parent-section');
   const parentLabel = document.getElementById('bill-offset-parent-label');
@@ -195,21 +196,31 @@
     filterRows();
     updateCount();
   };
+  const isTransitCard = () => {
+    if (accountSelect) return accountSelect.selectedOptions[0]?.dataset.transitCard === '1';
+    return {{ account_is_transit }};
+  };
   const updateCategories = () => {
     const kind = currentKind();
+    const transitOnly = kind === 'expense' && isTransitCard();
     let first = null;
+    let preferred = null;
     let selectedVisible = false;
     for (const option of category.options) {
-      const visible = option.dataset.kind === kind;
+      const kindOk = option.dataset.kind === kind;
+      const transitOk = !transitOnly || option.value === '交通' || option.value.startsWith('交通-');
+      const visible = kindOk && transitOk;
       option.hidden = !visible;
       option.disabled = !visible;
       if (visible && !first) first = option;
+      if (visible && transitOnly && option.value === '交通') preferred = option;
       if (visible && option.selected) selectedVisible = true;
     }
-    if (!selectedVisible && first) first.selected = true;
+    if (!selectedVisible && (preferred || first)) (preferred || first).selected = true;
     updateAa();
   };
   kinds.forEach(input => input.addEventListener('change', updateCategories));
+  if (accountSelect) accountSelect.addEventListener('change', updateCategories);
   if (isAa) isAa.addEventListener('change', updateAa);
   if (aaExpenseSelect) aaExpenseSelect.addEventListener('change', updateAa);
   if (aaList) aaList.addEventListener('change', updateCount);

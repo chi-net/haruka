@@ -1306,27 +1306,27 @@ async fn bidirectional_offset_income_parent_partial_refund_installment_and_auto_
     );
     assert!(
         bills_html.contains(
-            "line-through\">-CNY 12.00</span><span class=\"text-red-600\">CNY 0.00</span>"
+            "line-through\">-CNY 12.00</span><span class=\"text-gray-400\">CNY 0.00</span>"
         ),
         "{bills_html}"
     );
     assert!(bills_html.contains("支出(抵扣、部分退款)"), "{bills_html}");
     assert!(
         bills_html.contains(
-            "line-through\">-CNY 30.00</span><span class=\"text-red-600\">CNY 0.00</span>"
+            "line-through\">-CNY 30.00</span><span class=\"text-gray-400\">CNY 0.00</span>"
         ),
         "{bills_html}"
     );
     assert!(bills_html.contains("支出(分期、抵扣)"), "{bills_html}");
     assert!(
         bills_html.contains(
-            "line-through\">-CNY 50.00</span><span class=\"text-red-600\">CNY 0.00</span>"
+            "line-through\">-CNY 50.00</span><span class=\"text-gray-400\">CNY 0.00</span>"
         ),
         "{bills_html}"
     );
     assert!(
         bills_html.contains(
-            "line-through\">+CNY 50.00</span><span class=\"text-green-600\">CNY 0.00</span>"
+            "line-through\">+CNY 50.00</span><span class=\"text-gray-400\">CNY 0.00</span>"
         ),
         "{bills_html}"
     );
@@ -1470,7 +1470,7 @@ async fn bidirectional_offset_income_parent_partial_refund_installment_and_auto_
     );
     assert!(
         over_bills_html.contains(
-            "line-through\">-CNY 15.00</span><span class=\"text-red-600\">CNY 0.00</span>"
+            "line-through\">-CNY 15.00</span><span class=\"text-gray-400\">CNY 0.00</span>"
         ),
         "{over_bills_html}"
     );
@@ -1483,7 +1483,7 @@ async fn bidirectional_offset_income_parent_partial_refund_installment_and_auto_
     );
     assert!(
         over_bills_html.contains(
-            "line-through\">+CNY 10.00</span><span class=\"text-green-600\">CNY 0.00</span>"
+            "line-through\">+CNY 10.00</span><span class=\"text-gray-400\">CNY 0.00</span>"
         ),
         "{over_bills_html}"
     );
@@ -1531,4 +1531,233 @@ async fn bidirectional_offset_income_parent_partial_refund_installment_and_auto_
         "{wechat_final_html}"
     );
     let _ = shipping_id;
+}
+
+#[tokio::test]
+async fn transit_card_topup_category_lock_and_metro_map_upload_flow() {
+    let app = TestApp::start().await;
+
+    // 1. 创建储值卡（勾选交通卡）、花呗（信贷服务）和普通银行卡
+    let transit_res = app
+        .post(
+            "/accounts",
+            &[
+                ("name", "哈尔滨交通卡".into()),
+                ("account_kind", "stored_value".into()),
+                ("currency", "CNY".into()),
+                ("card_number", String::new()),
+                ("account_username", String::new()),
+                ("credit_limit", "0".into()),
+                ("billing_day", "1".into()),
+                ("repayment_day", "20".into()),
+                ("transfer_fee_rate", "0".into()),
+                ("is_transit_card", "true".into()),
+                ("note", "手机 NFC".into()),
+            ],
+        )
+        .await;
+    assert_eq!(transit_res.status(), StatusCode::SEE_OTHER);
+    let transit_id = app.scalar("SELECT MAX(id) AS value FROM accounts").await;
+
+    let huabei_res = app
+        .post(
+            "/accounts",
+            &[
+                ("name", "花呗".into()),
+                ("account_kind", "credit_service".into()),
+                ("currency", "CNY".into()),
+                ("card_number", String::new()),
+                ("account_username", String::new()),
+                ("credit_limit", "2000.00".into()),
+                ("billing_day", "20".into()),
+                ("repayment_day", "10".into()),
+                ("transfer_fee_rate", "0".into()),
+                ("note", String::new()),
+            ],
+        )
+        .await;
+    assert_eq!(huabei_res.status(), StatusCode::SEE_OTHER);
+    let huabei_id = app.scalar("SELECT MAX(id) AS value FROM accounts").await;
+
+    let bank_id = app.create_account("招商银行", "bank", "0").await;
+
+    let accounts_html = app.get("/accounts").await.text().await.unwrap();
+    assert!(accounts_html.contains("哈尔滨交通卡"), "{accounts_html}");
+    assert!(accounts_html.contains("交通卡"), "{accounts_html}");
+
+    // 2. 记一笔页面包含充值栏、交通卡标记和无括号的「出行方式」
+    let quick_html = app.get("/bills/new").await.text().await.unwrap();
+    assert!(
+        quick_html.contains("data-quick-mode=\"topup\""),
+        "{quick_html}"
+    );
+    assert!(
+        quick_html.contains("data-transit-card=\"1\""),
+        "{quick_html}"
+    );
+    assert!(quick_html.contains(">出行方式<"), "{quick_html}");
+    assert!(!quick_html.contains("自动生成备注"), "{quick_html}");
+
+    // 3. 用花呗给交通卡充值：实付 9.50，到账 10.00（优惠 0.50）
+    let topup_res = app
+        .post(
+            "/transfers/topup",
+            &[
+                ("from_account_id", huabei_id.to_string()),
+                ("to_account_id", transit_id.to_string()),
+                ("amount", "9.50".into()),
+                ("to_amount", "10.00".into()),
+                ("happened_at", "2026-10-18T08:00".into()),
+                ("note", "立减0.5元".into()),
+            ],
+        )
+        .await;
+    assert_eq!(topup_res.status(), StatusCode::OK);
+    assert_eq!(app.balance(huabei_id).await, "CNY -9.50");
+    assert_eq!(app.balance(transit_id).await, "CNY 10.00");
+
+    // 不能充值到非储值卡账户；不能超出花呗授信额度
+    let bad_target = app
+        .post(
+            "/transfers/topup",
+            &[
+                ("from_account_id", huabei_id.to_string()),
+                ("to_account_id", bank_id.to_string()),
+                ("amount", "10.00".into()),
+                ("to_amount", "10.00".into()),
+                ("happened_at", "2026-10-18T08:05".into()),
+            ],
+        )
+        .await;
+    assert_eq!(bad_target.status(), StatusCode::BAD_REQUEST);
+
+    let over_limit = app
+        .post(
+            "/transfers/topup",
+            &[
+                ("from_account_id", huabei_id.to_string()),
+                ("to_account_id", transit_id.to_string()),
+                ("amount", "2500.00".into()),
+                ("to_amount", "2500.00".into()),
+                ("happened_at", "2026-10-18T08:10".into()),
+            ],
+        )
+        .await;
+    assert_eq!(over_limit.status(), StatusCode::BAD_REQUEST);
+
+    // 账单页、账户详情页与统计页验证（充值不计入普通收支，单条展示）
+    let bills_html = app.get("/bills").await.text().await.unwrap();
+    assert!(bills_html.contains("充值"), "{bills_html}");
+    assert!(bills_html.contains("CNY 9.50 → CNY 10.00"), "{bills_html}");
+    let transit_detail = app
+        .get(&format!("/accounts/{transit_id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(transit_detail.contains("充值到账"), "{transit_detail}");
+    let huabei_detail = app
+        .get(&format!("/accounts/{huabei_id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(huabei_detail.contains("充值支付"), "{huabei_detail}");
+    let stats_html = app
+        .get("/statistics?start_date=2026-10-01&end_date=2026-10-31")
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(stats_html.contains("+CNY 0.00"), "{stats_html}");
+    assert!(stats_html.contains("-CNY 0.00"), "{stats_html}");
+    let dashboard_html = app.get("/dashboard").await.text().await.unwrap();
+    assert!(dashboard_html.contains("9.50"), "{dashboard_html}");
+
+    // 4. 交通卡支出强制校验分类为「交通」
+    let bad_cat = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", transit_id.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "5.40".into()),
+                ("category", "餐饮".into()),
+                ("note", "误选餐饮".into()),
+                ("happened_at", "2026-10-18T09:00".into()),
+            ],
+        )
+        .await;
+    assert_eq!(bad_cat.status(), StatusCode::BAD_REQUEST);
+
+    let ok_transit = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", transit_id.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "5.40".into()),
+                ("category", "交通".into()),
+                ("note", "地铁 (长庆 - 农科院农大)".into()),
+                ("happened_at", "2026-10-18T09:00".into()),
+            ],
+        )
+        .await;
+    assert_eq!(ok_transit.status(), StatusCode::OK);
+    assert_eq!(app.balance(transit_id).await, "CNY 4.60");
+
+    // 记一笔页面本地联想自动包含刚记录的地铁站点
+    let quick_after = app.get("/bills/new").await.text().await.unwrap();
+    assert!(quick_after.contains("长庆"), "{quick_after}");
+    assert!(quick_after.contains("农科院农大"), "{quick_after}");
+
+    // 5. 地铁图城市目录 + 上传高德 JSON + 命中持久缓存
+    let cities_res = app.get("/metro/cities").await;
+    assert_eq!(cities_res.status(), StatusCode::OK);
+    let cities: Value = cities_res.json().await.unwrap();
+    let arr = cities.as_array().unwrap();
+    assert!(arr
+        .iter()
+        .any(|c| c["code"] == "8100" && c["name"] == "香港"));
+    assert!(arr
+        .iter()
+        .any(|c| c["code"] == "2301" && c["name"] == "哈尔滨"));
+
+    let amap_payload = json!({
+        "s": "哈尔滨地铁",
+        "l": [{
+            "ln": "1号线",
+            "cl": "e60012",
+            "st": [
+                { "n": "长庆", "p": "100 200", "t": "0" },
+                { "n": "农科院农大", "p": "300 200", "t": "1" }
+            ]
+        }]
+    });
+    let upload_res = app
+        .client
+        .post(format!("{}/metro/maps/2301/upload", app.url))
+        .header(header::COOKIE, &app.cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(amap_payload.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upload_res.status(), StatusCode::OK);
+    let upload_json: Value = upload_res.json().await.unwrap();
+    assert_eq!(upload_json["ok"], true);
+    assert_eq!(upload_json["source"], "upload");
+    assert_eq!(
+        upload_json["map"]["lines"][0]["stations"][0]["name"],
+        "长庆"
+    );
+
+    let cached_res = app.get("/metro/maps/2301").await;
+    assert_eq!(cached_res.status(), StatusCode::OK);
+    let cached_json: Value = cached_res.json().await.unwrap();
+    assert_eq!(cached_json["source"], "upload");
+    assert_eq!(
+        cached_json["map"]["lines"][0]["stations"][1]["name"],
+        "农科院农大"
+    );
 }

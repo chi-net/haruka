@@ -76,6 +76,20 @@ pub struct TransferFormData {
 }
 
 #[derive(Deserialize)]
+pub struct TopupFormData {
+    from_account_id: i64,
+    to_account_id: i64,
+    amount: String,
+    #[serde(default)]
+    to_amount: String,
+    #[serde(default)]
+    note: String,
+    happened_at: String,
+    #[serde(default)]
+    redirect_to: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct QuoteQuery {
     from_account_id: i64,
     to_account_id: i64,
@@ -345,6 +359,7 @@ pub async fn create(
         fee_rate_bps: Set(crypto::encrypt_cents(&dek, fee_rate_bps)),
         fee_amount: Set(crypto::encrypt_cents(&dek, fee_amount)),
         fee_bill_id: Set(fee_bill_id),
+        kind: Set("transfer".into()),
         note: Set(crypto::encrypt(&dek, form.note.trim().as_bytes())),
         happened_at: Set(happened_at),
         created_at: Set(chrono::Utc::now()),
@@ -369,6 +384,110 @@ pub async fn create(
                 )
             } else {
                 "转账已记录".into()
+            },
+            redirect: redirect.into(),
+        })
+        .into_response())
+    } else {
+        Ok(Redirect::to(redirect).into_response())
+    }
+}
+
+pub async fn create_topup(
+    State(state): State<AppState>,
+    Extension(SessionDek(dek)): Extension<SessionDek>,
+    headers: HeaderMap,
+    Form(form): Form<TopupFormData>,
+) -> HandlerResult<Response> {
+    let _balance_guard = state.balance_writes.lock().await;
+    if form.from_account_id == form.to_account_id {
+        return Err(bad_request("付款账户和充值储值卡不能相同"));
+    }
+    let from_account = account::Entity::find_by_id(form.from_account_id)
+        .one(&state.db)
+        .await
+        .map_err(err500)?
+        .ok_or_else(|| bad_request("付款账户不存在"))?;
+    let to_account = account::Entity::find_by_id(form.to_account_id)
+        .one(&state.db)
+        .await
+        .map_err(err500)?
+        .ok_or_else(|| bad_request("充值储值卡不存在"))?;
+    if to_account.kind != "stored_value" {
+        return Err(bad_request("充值目标必须是储值卡账户"));
+    }
+    crate::investment_funds::validate_money_account(&state, &from_account).await?;
+    crate::investment_funds::validate_money_account(&state, &to_account).await?;
+    let amount = parse_amount(&form.amount)?;
+    let happened_at = NaiveDateTime::parse_from_str(form.happened_at.trim(), TIME_FMT)
+        .map_err(|_| bad_request("时间格式不正确"))?;
+    super::validate_occurred_at(happened_at)?;
+    super::validate_entry_time_lock(&state.db, happened_at).await?;
+    let to_amount = if form.to_amount.trim().is_empty() {
+        if from_account.currency == to_account.currency {
+            amount
+        } else {
+            currency::convert_cents(
+                &state,
+                amount,
+                &from_account.currency,
+                &to_account.currency,
+                chrono::Local::now().date_naive(),
+            )
+            .await
+            .map_err(err500)?
+        }
+    } else {
+        parse_amount(&form.to_amount)?
+    };
+    super::accounts::ensure_balance_delta(
+        &state,
+        &dek,
+        form.from_account_id,
+        amount
+            .checked_neg()
+            .ok_or_else(|| bad_request("金额超出范围"))?,
+    )
+    .await?;
+    super::accounts::ensure_balance_delta(&state, &dek, form.to_account_id, to_amount).await?;
+    let transaction = state.db.begin().await.map_err(err500)?;
+    transfer::ActiveModel {
+        from_account_id: Set(form.from_account_id),
+        to_account_id: Set(form.to_account_id),
+        amount: Set(crypto::encrypt_cents(&dek, amount)),
+        to_amount: Set(crypto::encrypt_cents(&dek, to_amount)),
+        fee_rate_bps: Set(crypto::encrypt_cents(&dek, 0)),
+        fee_amount: Set(crypto::encrypt_cents(&dek, 0)),
+        fee_bill_id: Set(None),
+        kind: Set("topup".into()),
+        note: Set(crypto::encrypt(&dek, form.note.trim().as_bytes())),
+        happened_at: Set(happened_at),
+        created_at: Set(chrono::Utc::now()),
+        ..Default::default()
+    }
+    .insert(&transaction)
+    .await
+    .map_err(err500)?;
+    transaction.commit().await.map_err(err500)?;
+    let redirect = match form.redirect_to.as_deref() {
+        Some("/bills/new") => "/bills/new",
+        Some("/bills") => "/bills",
+        _ => "/dashboard",
+    };
+    if accepts_json(&headers) {
+        Ok(Json(TransferCreateResponse {
+            ok: true,
+            message: if from_account.currency == to_account.currency && amount == to_amount {
+                format!(
+                    "充值已记录（{}）",
+                    currency::format(amount, &from_account.currency)
+                )
+            } else {
+                format!(
+                    "充值已记录（实付 {} → 到账 {}）",
+                    currency::format(amount, &from_account.currency),
+                    currency::format(to_amount, &to_account.currency)
+                )
             },
             redirect: redirect.into(),
         })

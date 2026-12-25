@@ -23,6 +23,7 @@ pub mod linked_instance;
 pub mod market_closed_day;
 pub mod market_index_quote;
 pub mod meta;
+pub mod metro_map;
 pub mod passkey;
 pub mod preference;
 pub mod privacy_credential;

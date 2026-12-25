@@ -6,8 +6,9 @@ use crate::entity::{
     aa_payment_method, aa_split, aa_split_participant, account, account_detail, balance_adjustment,
     bill, bill_share, budget, category, debt_person, debt_record, debt_request, exchange_rate,
     financial_plan, installment_item, installment_plan, investment_execution, investment_sms_event,
-    market_closed_day, market_index_quote, meta, passkey, preference, privacy_credential, recovery,
-    recurring_investment, savings_project, sms_template, subscription, transfer,
+    market_closed_day, market_index_quote, meta, metro_map, passkey, preference,
+    privacy_credential, recovery, recurring_investment, savings_project, sms_template,
+    subscription, transfer,
 };
 
 pub async fn init() -> DatabaseConnection {
@@ -132,6 +133,13 @@ pub async fn init() -> DatabaseConnection {
         "accounts",
         "transfer_fee_rate_bps",
         "TEXT NOT NULL DEFAULT ''",
+    )
+    .await;
+    ensure_column(
+        &db,
+        "accounts",
+        "is_transit_card",
+        "BOOLEAN NOT NULL DEFAULT 0",
     )
     .await;
     let mut create_account_details = schema.create_table_from_entity(account_detail::Entity);
@@ -279,6 +287,7 @@ pub async fn init() -> DatabaseConnection {
     ensure_column(&db, "transfers", "fee_rate_bps", "TEXT NOT NULL DEFAULT ''").await;
     ensure_column(&db, "transfers", "fee_amount", "TEXT NOT NULL DEFAULT ''").await;
     ensure_column(&db, "transfers", "fee_bill_id", "INTEGER DEFAULT NULL").await;
+    ensure_column(&db, "transfers", "kind", "TEXT NOT NULL DEFAULT 'transfer'").await;
     let mut create_recurring_investments =
         schema.create_table_from_entity(recurring_investment::Entity);
     db.execute(builder.build(create_recurring_investments.if_not_exists()))
@@ -626,6 +635,10 @@ pub async fn init() -> DatabaseConnection {
     db.execute(builder.build(create_aa_payment_methods.if_not_exists()))
         .await
         .expect("创建 AA 收款方式表失败");
+    let mut create_metro_maps = schema.create_table_from_entity(metro_map::Entity);
+    db.execute(builder.build(create_metro_maps.if_not_exists()))
+        .await
+        .expect("创建地铁图缓存表失败");
     let mut create_aa_splits = schema.create_table_from_entity(aa_split::Entity);
     db.execute(builder.build(create_aa_splits.if_not_exists()))
         .await

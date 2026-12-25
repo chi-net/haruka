@@ -142,6 +142,7 @@ struct AccountFormTemplate {
     billing_cutoff_mode: String,
     billing_cutoff_time: String,
     transfer_fee_rate: String,
+    is_transit_card: bool,
     note: String,
 }
 
@@ -180,6 +181,8 @@ pub struct AccountFormData {
     billing_cutoff_time: String,
     #[serde(default)]
     transfer_fee_rate: String,
+    #[serde(default)]
+    is_transit_card: bool,
     note: String,
 }
 
@@ -816,7 +819,12 @@ pub async fn list(
             AccountRow {
                 id: account.id,
                 name: super::bills::account_display_name(&dek, &account, detail),
-                kind_label: account_kind_label(&account.kind).into(),
+                kind_label: if account.kind == "stored_value" && account.is_transit_card {
+                    "交通卡"
+                } else {
+                    account_kind_label(&account.kind)
+                }
+                .into(),
                 is_investment: account.kind == "investment",
                 credit_summary,
                 note: crypto::decrypt_string(&dek, &account.note),
@@ -1226,8 +1234,9 @@ pub async fn detail(
             .get(&counterpart_id)
             .cloned()
             .unwrap_or_else(|| "已删除账户".into());
+        let is_topup = item.kind == "topup";
         let mut note = crypto::decrypt_string(&dek, &item.note);
-        if !incoming {
+        if !incoming && !is_topup {
             if !note.is_empty() {
                 note.push_str(" · ");
             }
@@ -1245,12 +1254,25 @@ pub async fn detail(
             AccountLedgerRow {
                 bill_id: 0,
                 happened_at: item.happened_at.format("%Y-%m-%dT%H:%M").to_string(),
-                record_type: if incoming {
-                    "转入".into()
+                record_type: if is_topup {
+                    if incoming {
+                        "充值到账"
+                    } else {
+                        "充值支付"
+                    }
+                } else if incoming {
+                    "转入"
                 } else {
-                    "转出".into()
-                },
-                subject: if incoming {
+                    "转出"
+                }
+                .into(),
+                subject: if is_topup {
+                    if incoming {
+                        format!("来自 {counterpart}")
+                    } else {
+                        format!("充值至 {counterpart}")
+                    }
+                } else if incoming {
                     format!("来自 {counterpart}")
                 } else {
                     format!("转至 {counterpart}")
@@ -1363,7 +1385,12 @@ pub async fn detail(
             .cloned()
             .unwrap_or_else(|| crypto::decrypt_string(&dek, &account.name)),
         raw_name: crypto::decrypt_string(&dek, &account.name),
-        kind_label: account_kind_label(&account.kind).into(),
+        kind_label: if account.kind == "stored_value" && account.is_transit_card {
+            "交通卡"
+        } else {
+            account_kind_label(&account.kind)
+        }
+        .into(),
         is_investment: account.kind == "investment_fund",
         currency: account.currency.clone(),
         card_number_tail: card_number,
@@ -1446,6 +1473,7 @@ pub async fn new_form(State(state): State<AppState>) -> HandlerResult<Html<Strin
         billing_cutoff_mode: "next_cycle".into(),
         billing_cutoff_time: "17:00".into(),
         transfer_fee_rate: "0".into(),
+        is_transit_card: false,
         note: String::new(),
     }
     .render()
@@ -1488,12 +1516,14 @@ pub async fn create(
     };
     let _balance_guard = state.balance_writes.lock().await;
     let transaction = state.db.begin().await.map_err(err500)?;
+    let is_transit_card = form.account_kind == "stored_value" && form.is_transit_card;
     let account = account::ActiveModel {
         name: Set(crypto::encrypt(&dek, form.name.trim().as_bytes())),
         kind: Set(form.account_kind.clone()),
         currency: Set(form.currency.clone()),
         balance_offset: Set(crypto::encrypt_cents(&dek, 0)),
         transfer_fee_rate_bps: Set(crypto::encrypt_cents(&dek, transfer_fee_rate)),
+        is_transit_card: Set(is_transit_card),
         note: Set(crypto::encrypt(&dek, form.note.trim().as_bytes())),
         created_at: Set(chrono::Utc::now()),
         ..Default::default()
@@ -1605,6 +1635,7 @@ pub async fn edit_form(
         } else {
             ("next_cycle".into(), "17:00".into())
         };
+    let is_transit_card = account.kind == "stored_value" && account.is_transit_card;
     let html = AccountFormTemplate {
         heading: "编辑账户".into(),
         action: format!("/accounts/{id}/edit"),
@@ -1626,6 +1657,7 @@ pub async fn edit_form(
             &dek,
             &account.transfer_fee_rate_bps,
         )),
+        is_transit_card,
         note: crypto::decrypt_string(&dek, &account.note),
     }
     .render()
@@ -1807,6 +1839,7 @@ pub async fn update(
     active.kind = Set(form.account_kind.clone());
     active.currency = Set(form.currency.clone());
     active.transfer_fee_rate_bps = Set(crypto::encrypt_cents(&dek, transfer_fee_rate));
+    active.is_transit_card = Set(form.account_kind == "stored_value" && form.is_transit_card);
     active.note = Set(crypto::encrypt(&dek, form.note.trim().as_bytes()));
     active.update(&transaction).await.map_err(err500)?;
     save_account_detail(

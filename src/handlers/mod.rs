@@ -17,6 +17,7 @@ pub mod funds;
 pub mod installment_reconcile;
 pub mod installments;
 pub mod investments;
+pub mod metro;
 pub mod passkeys;
 pub mod refunds;
 pub mod repayments;

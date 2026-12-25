@@ -326,6 +326,7 @@ mod tests {
             last_calibrated_at: None,
             sms_names: crypto::encrypt(dek, b"[]"),
             transfer_fee_rate_bps: crypto::encrypt_cents(dek, 0),
+            is_transit_card: false,
         }
     }
 

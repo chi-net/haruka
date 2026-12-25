@@ -93,7 +93,6 @@ impl LedgerRow {
 
 fn format_effective_display(
     flow: Option<super::refunds::EffectiveFlow>,
-    original_incoming: bool,
     net_currency: &str,
 ) -> (String, String) {
     match flow {
@@ -113,15 +112,7 @@ fn format_effective_display(
                 .into(),
             )
         }
-        None => (
-            currency::format(0, net_currency),
-            if original_incoming {
-                "text-green-600"
-            } else {
-                "text-red-600"
-            }
-            .into(),
-        ),
+        None => (currency::format(0, net_currency), "text-gray-400".into()),
     }
 }
 
@@ -174,6 +165,23 @@ struct AccountOption {
     kind: String,
     currency: String,
     transfer_fee_rate: String,
+    is_transit_card: bool,
+}
+
+fn ensure_transit_card_category(
+    account: &account::Model,
+    kind: &str,
+    category_name: &str,
+) -> HandlerResult<()> {
+    if account.kind == "stored_value"
+        && account.is_transit_card
+        && kind == "expense"
+        && category_name != "交通"
+        && !category_name.starts_with("交通-")
+    {
+        return Err(bad_request("交通卡账户的支出仅允许选择「交通」分类"));
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -252,6 +260,8 @@ struct AaExpenseOption {
 struct QuickEntryPageTemplate {
     accounts: Vec<AccountOption>,
     quick_bill_accounts: Vec<AccountOption>,
+    stored_value_accounts: Vec<AccountOption>,
+    quick_topup_to_accounts: Vec<AccountOption>,
     ordinary_accounts: Vec<AccountOption>,
     quick_transfer_from_accounts: Vec<AccountOption>,
     quick_transfer_to_accounts: Vec<AccountOption>,
@@ -265,6 +275,9 @@ struct QuickEntryPageTemplate {
     quick_income_categories: Vec<CategoryOption>,
     aa_income_options: Vec<AaIncomeOption>,
     aa_expense_options: Vec<AaExpenseOption>,
+    transit_bus_lines: Vec<String>,
+    transit_subway_stations: Vec<String>,
+    transit_rail_stations: Vec<String>,
     happened_at: String,
     quick_entry_heading: String,
     quick_redirect_to: String,
@@ -334,6 +347,7 @@ struct BillFormTemplate {
     accounts: Vec<AccountOption>,
     categories: Vec<CategoryOption>,
     account_id: i64,
+    account_is_transit: bool,
     kind: String,
     amount: String,
     category: String,
@@ -878,15 +892,19 @@ async fn account_options(state: &AppState, dek: &crypto::Dek) -> HandlerResult<V
     Ok(accounts
         .into_iter()
         .filter(crate::investment_funds::is_money_account)
-        .map(|a| AccountOption {
-            id: a.id,
-            name: names.remove(&a.id).unwrap_or_default(),
-            kind: a.kind,
-            currency: a.currency,
-            transfer_fee_rate: super::fees::format_rate(crypto::decrypt_cents(
-                dek,
-                &a.transfer_fee_rate_bps,
-            )),
+        .map(|a| {
+            let is_transit_card = a.kind == "stored_value" && a.is_transit_card;
+            AccountOption {
+                id: a.id,
+                name: names.remove(&a.id).unwrap_or_default(),
+                kind: a.kind,
+                currency: a.currency,
+                transfer_fee_rate: super::fees::format_rate(crypto::decrypt_cents(
+                    dek,
+                    &a.transfer_fee_rate_bps,
+                )),
+                is_transit_card,
+            }
         })
         .collect())
 }
@@ -1127,7 +1145,7 @@ async fn ledger_rows(
                 Some(flow) => (flow, bill_currency),
                 None => (effective_flow, default_currency.as_str()),
             };
-            format_effective_display(display_flow, incoming, net_currency)
+            format_effective_display(display_flow, net_currency)
         } else {
             (String::new(), String::new())
         };
@@ -1326,10 +1344,11 @@ async fn ledger_rows(
                 super::fees::format_rate(fee_rate)
             ));
         }
+        let is_topup = transfer.kind == "topup";
         rows.push(LedgerRow {
             bill_id: 0,
             happened_at: transfer.happened_at.format(TIME_FMT).to_string(),
-            record_type: "转账".into(),
+            record_type: if is_topup { "充值" } else { "转账" }.into(),
             account_name: from_name,
             account_group,
             account_leaf,
@@ -1337,7 +1356,7 @@ async fn ledger_rows(
             subject_group,
             subject_leaf,
             note,
-            amount: if from_currency == to_currency {
+            amount: if from_currency == to_currency && amount == to_amount {
                 currency::format(amount, from_currency)
             } else {
                 format!(
@@ -1354,7 +1373,9 @@ async fn ledger_rows(
             refund_url: String::new(),
             detail_url: String::new(),
             delete_action: format!("/transfers/{}/delete", transfer.id),
-            delete_confirm: if investment_transfer_ids.contains(&transfer.id) {
+            delete_confirm: if is_topup {
+                "确认删除这条充值记录？".into()
+            } else if investment_transfer_ids.contains(&transfer.id) {
                 "确认删除这条定投转账及对应执行记录和关联手续费（如有）？计划日期不会回退，同一银行短信不会自动重建。".into()
             } else if transfer.fee_bill_id.is_some() {
                 "确认删除这条转账并一并撤销手续费？".into()
@@ -2201,6 +2222,85 @@ async fn load_aa_options(
     Ok((child_options, parent_options))
 }
 
+fn push_unique_capped(
+    target: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+    value: &str,
+    max: usize,
+) {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || target.len() >= max {
+        return;
+    }
+    if seen.insert(trimmed.to_string()) {
+        target.push(trimmed.to_string());
+    }
+}
+
+fn strip_parens(text: &str) -> &str {
+    let trimmed = text.trim();
+    if let Some(inner) = trimmed.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        return inner.trim();
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix('（')
+        .and_then(|s| s.strip_suffix('）'))
+    {
+        return inner.trim();
+    }
+    trimmed
+}
+
+fn split_station_pair(text: &str) -> Option<(&str, &str)> {
+    for sep in [" - ", " — ", " -> ", " → ", "—", "→", "-"] {
+        if let Some((a, b)) = text.split_once(sep) {
+            let a = a.trim();
+            let b = b.trim();
+            if !a.is_empty() && !b.is_empty() {
+                return Some((a, b));
+            }
+        }
+    }
+    None
+}
+
+fn collect_transit_note_suggestion(
+    note: &str,
+    bus_lines: &mut Vec<String>,
+    bus_seen: &mut HashSet<String>,
+    subway_stations: &mut Vec<String>,
+    subway_seen: &mut HashSet<String>,
+    rail_stations: &mut Vec<String>,
+    rail_seen: &mut HashSet<String>,
+) {
+    let trimmed = note.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(rest) = trimmed.strip_prefix("公交") {
+        push_unique_capped(bus_lines, bus_seen, strip_parens(rest), 30);
+    } else if let Some(rest) = trimmed.strip_prefix("地铁") {
+        let inner = strip_parens(rest);
+        if let Some((a, b)) = split_station_pair(inner) {
+            push_unique_capped(subway_stations, subway_seen, a, 40);
+            push_unique_capped(subway_stations, subway_seen, b, 40);
+        } else {
+            push_unique_capped(subway_stations, subway_seen, inner, 40);
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("城际铁路") {
+        let inner = strip_parens(rest);
+        if let Some((a, b)) = split_station_pair(inner) {
+            push_unique_capped(rail_stations, rail_seen, a, 40);
+            push_unique_capped(rail_stations, rail_seen, b, 40);
+        } else {
+            push_unique_capped(rail_stations, rail_seen, inner, 40);
+        }
+    } else if let Some((a, b)) = split_station_pair(trimmed) {
+        push_unique_capped(subway_stations, subway_seen, a, 40);
+        push_unique_capped(subway_stations, subway_seen, b, 40);
+    }
+}
+
 pub async fn new_form(
     State(state): State<AppState>,
     Extension(SessionDek(dek)): Extension<SessionDek>,
@@ -2212,16 +2312,41 @@ pub async fn new_form(
     let mut account_usage: HashMap<i64, (usize, usize)> = HashMap::new();
     let mut category_usage_by_id: HashMap<i64, (usize, usize)> = HashMap::new();
     let mut category_usage_by_name: HashMap<(String, String), (usize, usize)> = HashMap::new();
+    let transit_account_ids: HashSet<i64> = accounts
+        .iter()
+        .filter(|a| a.kind == "stored_value" && a.is_transit_card)
+        .map(|a| a.id)
+        .collect();
+    let mut transit_bus_lines = Vec::new();
+    let mut transit_bus_seen = HashSet::new();
+    let mut transit_subway_stations = Vec::new();
+    let mut transit_subway_seen = HashSet::new();
+    let mut transit_rail_stations = Vec::new();
+    let mut transit_rail_seen = HashSet::new();
     for item in bill::Entity::find()
         .filter(bill::Column::IsPrivate.eq(false))
         .filter(bill::Column::RefundOfBillId.is_null())
         .filter(bill::Column::AaOfBillId.is_null())
+        .order_by_desc(bill::Column::HappenedAt)
+        .order_by_desc(bill::Column::Id)
         .all(&state.db)
         .await
         .map_err(err500)?
     {
         let recent = item.happened_at >= recent_cutoff;
         add_usage(&mut account_usage, item.account_id, recent);
+        if item.kind == "expense" && transit_account_ids.contains(&item.account_id) {
+            let note = crypto::decrypt_string(&dek, &item.note);
+            collect_transit_note_suggestion(
+                &note,
+                &mut transit_bus_lines,
+                &mut transit_bus_seen,
+                &mut transit_subway_stations,
+                &mut transit_subway_seen,
+                &mut transit_rail_stations,
+                &mut transit_rail_seen,
+            );
+        }
         if let Some(category_id) = item.category_id {
             add_usage(&mut category_usage_by_id, category_id, recent);
         } else {
@@ -2305,6 +2430,13 @@ pub async fn new_form(
         .filter(|a| a.kind == "credit_card" || a.kind == "credit_service")
         .cloned()
         .collect();
+    let stored_value_accounts: Vec<AccountOption> = accounts
+        .iter()
+        .filter(|a| a.kind == "stored_value")
+        .cloned()
+        .collect();
+    let quick_topup_to_accounts: Vec<AccountOption> =
+        stored_value_accounts.iter().take(6).cloned().collect();
     let quick_bill_accounts: Vec<AccountOption> = accounts.iter().take(6).cloned().collect();
     let quick_transfer_from_accounts: Vec<AccountOption> =
         transfer_source_accounts.iter().take(6).cloned().collect();
@@ -2331,6 +2463,8 @@ pub async fn new_form(
     let html = QuickEntryPageTemplate {
         accounts,
         quick_bill_accounts,
+        stored_value_accounts,
+        quick_topup_to_accounts,
         ordinary_accounts,
         quick_transfer_from_accounts,
         quick_transfer_to_accounts,
@@ -2344,6 +2478,9 @@ pub async fn new_form(
         quick_income_categories,
         aa_income_options,
         aa_expense_options,
+        transit_bus_lines,
+        transit_subway_stations,
+        transit_rail_stations,
         happened_at: chrono::Utc::now().naive_utc().format(TIME_FMT).to_string(),
         quick_entry_heading: "记一笔".into(),
         quick_redirect_to: "/bills/new".into(),
@@ -2380,6 +2517,7 @@ pub async fn create(
         return Err(bad_request("只有信用卡或信贷服务的支出可以设置分期"));
     }
     let category = selected_category(&state, &dek, &parsed.kind, &parsed.category).await?;
+    ensure_transit_card_category(&account, &parsed.kind, &parsed.category)?;
     super::accounts::ensure_balance_delta(
         &state,
         &dek,
@@ -2548,9 +2686,10 @@ pub async fn create_batch(
             ..Default::default()
         })?;
         super::validate_occurred_at_with_lock(parsed.happened_at, lock_days)?;
-        if !accounts.contains_key(&parsed.account_id) {
+        let Some(target_account) = accounts.get(&parsed.account_id) else {
             return Err(bad_request("批量记录中包含不存在的账户"));
-        }
+        };
+        ensure_transit_card_category(target_account, &parsed.kind, &parsed.category)?;
         let (category_id, is_food) = categories
             .get(parsed.kind.as_str())
             .and_then(|names| names.get(parsed.category.as_str()))
@@ -2819,7 +2958,7 @@ pub async fn detail(
                     (flow, bill_currency.as_str())
                 }
             };
-        let (text, cls) = format_effective_display(flow, incoming, net_currency);
+        let (text, cls) = format_effective_display(flow, net_currency);
         (text, cls, flow)
     } else {
         (String::new(), String::new(), None)
@@ -3089,6 +3228,13 @@ pub async fn edit_form(
     if !metadata_only || b.refund_of_bill_id.is_some() {
         super::refunds::ensure_editable(&state, &b).await?;
     }
+    let current_account = account::Entity::find_by_id(b.account_id)
+        .one(&state.db)
+        .await
+        .map_err(err500)?;
+    let account_is_transit = current_account
+        .as_ref()
+        .is_some_and(|a| a.kind == "stored_value" && a.is_transit_card);
     let accounts = if metadata_only {
         Vec::new()
     } else {
@@ -3143,6 +3289,7 @@ pub async fn edit_form(
         accounts,
         categories,
         account_id: b.account_id,
+        account_is_transit,
         kind: b.kind,
         amount: super::fmt_cents(crypto::decrypt_cents(&dek, &b.amount)),
         category: crypto::decrypt_string(&dek, &b.category),
@@ -3229,6 +3376,13 @@ pub async fn update(
         }
         let category_name = form.category.trim();
         let category = selected_category(&state, &dek, "expense", category_name).await?;
+        if let Some(orig_account) = account::Entity::find_by_id(b.account_id)
+            .one(&state.db)
+            .await
+            .map_err(err500)?
+        {
+            ensure_transit_card_category(&orig_account, "expense", category_name)?;
+        }
         let is_private = b.is_private;
         let fully_refunded = super::refunds::is_fully_refunded_on(&state.db, &dek, &b).await?;
         let update_aa = form.aa_form_present
@@ -3327,6 +3481,12 @@ pub async fn update(
         super::validate_entry_time_lock(&state.db, parsed.happened_at).await?;
     }
     let category = selected_category(&state, &dek, &parsed.kind, &parsed.category).await?;
+    let target_account = account::Entity::find_by_id(parsed.account_id)
+        .one(&state.db)
+        .await
+        .map_err(err500)?
+        .ok_or_else(|| bad_request("账户不存在"))?;
+    ensure_transit_card_category(&target_account, &parsed.kind, &parsed.category)?;
     let old_amount = crypto::decrypt_cents(&dek, &b.amount);
     let old_signed = signed_amount(&b.kind, old_amount)?;
     let new_signed = signed_amount(&parsed.kind, parsed.amount)?;
