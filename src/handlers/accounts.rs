@@ -982,25 +982,38 @@ pub async fn detail(
         .iter()
         .map(|item| (item.id, item.currency.clone()))
         .collect();
-    let aa_expense_ids: Vec<i64> = account_bills
+    let offset_parent_ids: Vec<i64> = account_bills
         .iter()
-        .filter(|item| item.kind == "expense" && item.is_aa)
+        .filter(|item| item.is_aa)
         .map(|item| item.id)
         .collect();
-    let cross_account_aa_incomes = if aa_expense_ids.is_empty() {
+    let cross_account_offset_children = if offset_parent_ids.is_empty() {
         Vec::new()
     } else {
         bill::Entity::find()
-            .filter(bill::Column::Kind.eq("income"))
-            .filter(bill::Column::AaOfBillId.is_in(aa_expense_ids))
+            .filter(bill::Column::AaOfBillId.is_in(offset_parent_ids))
             .filter(bill::Column::AccountId.ne(id))
             .all(&state.db)
             .await
             .map_err(err500)?
     };
+    let cross_expense_child_ids: Vec<i64> = cross_account_offset_children
+        .iter()
+        .filter(|item| item.kind == "expense")
+        .map(|item| item.id)
+        .collect();
+    let cross_child_refunds = if cross_expense_child_ids.is_empty() {
+        Vec::new()
+    } else {
+        bill::Entity::find()
+            .filter(bill::Column::RefundOfBillId.is_in(cross_expense_child_ids))
+            .all(&state.db)
+            .await
+            .map_err(err500)?
+    };
     let mut cross_currencies = HashSet::new();
-    for inc in &cross_account_aa_incomes {
-        if let Some(curr) = account_currencies.get(&inc.account_id) {
+    for child in &cross_account_offset_children {
+        if let Some(curr) = account_currencies.get(&child.account_id) {
             if curr != &account.currency {
                 cross_currencies.insert(curr.clone());
             }
@@ -1023,12 +1036,18 @@ pub async fn detail(
     let mut total_expense = 0i64;
     let refunds = super::refunds::RefundTotals::new(
         &dek,
-        account_bills.iter().chain(cross_account_aa_incomes.iter()),
+        account_bills
+            .iter()
+            .chain(cross_account_offset_children.iter())
+            .chain(cross_child_refunds.iter()),
     );
     for item in &account_bills {
-        let amount = if item.kind == "expense" && refunds.has_aa_incomes(item.id) {
+        let amount = if item.aa_of_bill_id.is_none()
+            && item.refund_of_bill_id.is_none()
+            && refunds.has_any_offsets(item.id)
+        {
             if let Some(same_net) =
-                refunds.aa_same_currency_net(&dek, item, &account_currencies, &account.currency)
+                refunds.same_currency_net(&dek, item, &account_currencies, &account.currency)
             {
                 same_net
             } else if let Some(ref rates) = aa_rates {
@@ -1112,12 +1131,12 @@ pub async fn detail(
                 } else if !refunds.status(&dek, &item).is_empty() {
                     super::bills::expense_record_type(
                         installment_plans.contains_key(&item.id),
-                        !incoming && item.is_aa,
+                        !incoming && (item.is_aa || item.aa_of_bill_id.is_some()),
                         refunds.status(&dek, &item),
                     )
                 } else if incoming {
-                    if item.aa_of_bill_id.is_some() {
-                        "收入(AA)".into()
+                    if item.is_aa || item.aa_of_bill_id.is_some() {
+                        "收入(抵扣)".into()
                     } else {
                         "收入".into()
                     }
@@ -1126,7 +1145,7 @@ pub async fn detail(
                 } else {
                     super::bills::expense_record_type(
                         installment_plans.contains_key(&item.id),
-                        item.is_aa,
+                        item.is_aa || item.aa_of_bill_id.is_some(),
                         "",
                     )
                 },

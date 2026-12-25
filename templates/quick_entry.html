@@ -191,34 +191,34 @@
         </div>
         <fieldset data-quick-fields="bill" class="min-w-0 space-y-2.5">
           <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-            <label id="quick-aa-toggle-wrap" class="inline-flex cursor-pointer items-center gap-2 text-xs text-gray-600" title="标注为 AA 支出后，可勾选关联对方转回的收入在统计中抵消"><input id="quick-is-aa" type="checkbox" name="is_aa" value="true"> AA 支出</label>
+            <label id="quick-aa-toggle-wrap" class="inline-flex cursor-pointer items-center gap-2 text-xs text-gray-600" title="标注为抵扣母账单后，可勾选关联反向账单在统计中抵扣"><input id="quick-is-aa" type="checkbox" name="is_aa" value="true"> <span id="quick-aa-toggle-text">抵扣支出</span></label>
             <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-gray-600" title="开启后，详情只在隐私模式解锁时显示"><input id="quick-is-private" type="checkbox" name="is_private" value="true"> 隐私账单</label>
           </div>
           <div id="quick-aa-income-panel" class="hidden rounded-lg border border-gray-200 bg-gray-50 p-3 space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-medium text-gray-700">勾选关联的 AA 收入（可选）<span id="quick-aa-selected-count" class="ml-1 text-gray-500"></span></span>
+              <span class="text-xs font-medium text-gray-700"><span id="quick-aa-child-heading">勾选关联的抵扣收入（可选）</span><span id="quick-aa-selected-count" class="ml-1 text-gray-500"></span></span>
               <input id="quick-aa-income-search" type="search" placeholder="筛选账户 / 分类 / 备注 / 金额" class="w-full sm:w-56 rounded border border-gray-300 bg-white px-2.5 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500">
             </div>
             <div id="quick-aa-income-list" class="max-h-44 overflow-y-auto divide-y divide-gray-100 rounded border border-gray-200 bg-white{% if aa_income_options.is_empty() %} hidden{% endif %}">
               {% for item in aa_income_options %}
-              <label data-aa-income-row data-aa-income-id="{{ item.id }}" data-search="{{ item.account_name }} {{ item.category }} {{ item.note }} {{ item.amount }}" class="flex cursor-pointer items-center justify-between gap-2 px-2.5 py-2 text-xs hover:bg-gray-50">
+              <label data-aa-income-row data-aa-income-id="{{ item.id }}" data-kind="{{ item.kind }}" data-search="{{ item.account_name }} {{ item.category }} {{ item.note }} {{ item.amount }}" class="flex cursor-pointer items-center justify-between gap-2 px-2.5 py-2 text-xs hover:bg-gray-50">
                 <span class="flex min-w-0 items-center gap-2">
                   <input type="checkbox" name="aa_income_ids" value="{{ item.id }}" class="shrink-0">
                   <span class="min-w-0 truncate text-gray-700"><time data-utc-time="{{ item.happened_at }}" class="text-gray-400">{{ item.happened_at }}</time> · {{ item.account_name }} · {{ item.category }}{% if !item.note.is_empty() %} · <span class="text-gray-500">{{ item.note }}</span>{% endif %}</span>
                 </span>
-                <span class="shrink-0 font-mono text-green-600">{{ item.amount }}</span>
+                <span class="shrink-0 font-mono {% if item.kind == "income" %}text-green-600{% else %}text-red-600{% endif %}">{{ item.amount }}</span>
               </label>
               {% endfor %}
             </div>
-            <p id="quick-aa-income-empty" class="text-xs text-gray-500{% if !aa_income_options.is_empty() %} hidden{% endif %}">暂无可关联的未挂钩收入；可直接保存为 AA 支出，之后记入或编辑收入时再挂钩。</p>
-            <p id="quick-aa-private-hint" class="hidden text-xs text-amber-700">隐私账单不会在这里关联普通收入；保存后可在隐私模式编辑页关联隐私收入。</p>
+            <p id="quick-aa-income-empty" class="text-xs text-gray-500{% if !aa_income_options.is_empty() %} hidden{% endif %}">暂无可关联的未挂钩反向账单；可直接保存为抵扣母账单，之后再挂钩。</p>
+            <p id="quick-aa-private-hint" class="hidden text-xs text-amber-700">隐私账单不会在这里关联普通账单；保存后可在隐私模式编辑页关联隐私账单。</p>
           </div>
           <div id="quick-aa-expense-wrap" class="hidden space-y-1">
-            <label for="quick-aa-expense" class="block text-xs font-medium text-gray-500">关联到 AA 支出（可选）</label>
+            <label for="quick-aa-expense" id="quick-aa-expense-label" class="block text-xs font-medium text-gray-500">挂钩到抵扣母账单（可选）</label>
             <select id="quick-aa-expense" name="aa_of_bill_id" class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs">
-              <option value="">不关联（作为普通收入）</option>
+              <option value="">不关联（作为普通账单）</option>
               {% for exp in aa_expense_options %}
-              <option value="{{ exp.id }}">{{ exp.label }}</option>
+              <option value="{{ exp.id }}" data-kind="{{ exp.kind }}">{{ exp.label }}</option>
               {% endfor %}
             </select>
           </div>
@@ -525,7 +525,9 @@
   const kind = document.getElementById('quick-bill-kind');
   const isPrivate = document.getElementById('quick-is-private');
   const aaToggleWrap = document.getElementById('quick-aa-toggle-wrap');
+  const aaToggleText = document.getElementById('quick-aa-toggle-text');
   const aaToggle = document.getElementById('quick-is-aa');
+  const aaChildHeading = document.getElementById('quick-aa-child-heading');
   const aaIncomePanel = document.getElementById('quick-aa-income-panel');
   const aaIncomeList = document.getElementById('quick-aa-income-list');
   const aaIncomeEmpty = document.getElementById('quick-aa-income-empty');
@@ -533,17 +535,24 @@
   const aaSearch = document.getElementById('quick-aa-income-search');
   const aaCount = document.getElementById('quick-aa-selected-count');
   const aaExpenseWrap = document.getElementById('quick-aa-expense-wrap');
+  const aaExpenseLabel = document.getElementById('quick-aa-expense-label');
   const aaExpenseSelect = document.getElementById('quick-aa-expense');
   if (!root || !form || !kind || !aaToggle || !aaIncomePanel || !aaIncomeList || !aaExpenseWrap || !aaExpenseSelect) return;
+  const oppositeKind = () => kind.value === 'expense' ? 'income' : 'expense';
   const updateCount = () => {
-    const checked = aaIncomeList.querySelectorAll('input[name="aa_income_ids"]:checked').length;
+    const opp = oppositeKind();
+    const checked = Array.from(aaIncomeList.querySelectorAll('[data-aa-income-row]'))
+      .filter(row => row.dataset.kind === opp && row.querySelector('input[name="aa_income_ids"]')?.checked)
+      .length;
     aaCount.textContent = checked > 0 ? `（已选 ${checked} 笔）` : '';
   };
   const filterIncomes = () => {
+    const opp = oppositeKind();
     const query = (aaSearch?.value || '').trim().toLowerCase();
     aaIncomeList.querySelectorAll('[data-aa-income-row]').forEach(row => {
+      const sameOpp = row.dataset.kind === opp;
       const text = (row.dataset.search || row.textContent || '').toLowerCase();
-      const hideRow = Boolean(query && !text.includes(query));
+      const hideRow = !sameOpp || Boolean(query && !text.includes(query));
       row.hidden = hideRow;
       row.classList.toggle('hidden', hideRow);
       row.classList.toggle('flex', !hideRow);
@@ -553,17 +562,37 @@
     const isBill = form.dataset.quickForm === 'bill';
     const isExpense = isBill && kind.value === 'expense';
     const isIncome = isBill && kind.value === 'income';
+    const opp = oppositeKind();
     const priv = !!isPrivate?.checked;
-    aaToggleWrap.hidden = !isExpense;
-    aaToggleWrap.classList.toggle('hidden', !isExpense);
-    aaToggleWrap.classList.toggle('inline-flex', isExpense);
-    aaToggle.disabled = !isExpense;
-    if (!isExpense) aaToggle.checked = false;
-    const showIncomePanel = isExpense && aaToggle.checked;
+    if (aaToggleText) aaToggleText.textContent = isExpense ? '抵扣支出' : '抵扣收入';
+    if (aaChildHeading) aaChildHeading.textContent = isExpense ? '勾选关联的抵扣收入（可选）' : '勾选关联的抵扣支出（可选）';
+    if (aaExpenseLabel) aaExpenseLabel.textContent = isExpense ? '挂钩到抵扣收入（可选）' : '挂钩到抵扣支出（可选）';
+    let availableParents = 0;
+    let selectedParentValid = false;
+    for (const opt of aaExpenseSelect.options) {
+      if (!opt.value) continue;
+      const visible = opt.dataset.kind === opp;
+      opt.hidden = !visible;
+      opt.disabled = !visible;
+      if (visible) {
+        availableParents += 1;
+        if (opt.selected) selectedParentValid = true;
+      }
+    }
+    if (!selectedParentValid && aaExpenseSelect.value) aaExpenseSelect.value = '';
+    const linkedParent = Boolean(isBill && !priv && aaExpenseSelect.value);
+    const showToggle = Boolean((isExpense || isIncome) && !linkedParent);
+    aaToggleWrap.hidden = !showToggle;
+    aaToggleWrap.classList.toggle('hidden', !showToggle);
+    aaToggleWrap.classList.toggle('inline-flex', showToggle);
+    aaToggle.disabled = !showToggle;
+    if (!showToggle) aaToggle.checked = false;
+    const showIncomePanel = showToggle && aaToggle.checked;
     aaIncomePanel.hidden = !showIncomePanel;
     aaIncomePanel.classList.toggle('hidden', !showIncomePanel);
-    const rows = aaIncomeList.querySelectorAll('[data-aa-income-row]');
-    const hasRows = rows.length > 0;
+    const matchingRows = Array.from(aaIncomeList.querySelectorAll('[data-aa-income-row]'))
+      .filter(row => row.dataset.kind === opp);
+    const hasRows = matchingRows.length > 0;
     const hideList = Boolean(priv || !hasRows);
     aaIncomeList.hidden = hideList;
     aaIncomeList.classList.toggle('hidden', hideList);
@@ -579,11 +608,14 @@
       aaSearch.hidden = hideList;
       aaSearch.classList.toggle('hidden', hideList);
     }
-    aaIncomeList.querySelectorAll('input[name="aa_income_ids"]').forEach(box => {
-      box.disabled = !showIncomePanel || priv;
-      if (!showIncomePanel || priv) box.checked = false;
+    aaIncomeList.querySelectorAll('[data-aa-income-row]').forEach(row => {
+      const box = row.querySelector('input[name="aa_income_ids"]');
+      if (!box) return;
+      const active = showIncomePanel && !priv && row.dataset.kind === opp;
+      box.disabled = !active;
+      if (!active) box.checked = false;
     });
-    const showExpenseSelect = Boolean(isIncome && !priv && aaExpenseSelect.options.length > 1);
+    const showExpenseSelect = Boolean((isExpense || isIncome) && !priv && !aaToggle.checked && availableParents > 0);
     aaExpenseWrap.hidden = !showExpenseSelect;
     aaExpenseWrap.classList.toggle('hidden', !showExpenseSelect);
     aaExpenseSelect.disabled = !showExpenseSelect;
@@ -601,6 +633,7 @@
     if (payload.aa_expense_option) {
       const opt = document.createElement('option');
       opt.value = String(payload.aa_expense_option.id);
+      opt.dataset.kind = payload.aa_expense_option.kind || 'expense';
       opt.textContent = payload.aa_expense_option.label;
       aaExpenseSelect.insertBefore(opt, aaExpenseSelect.options[1] || null);
     }
@@ -609,6 +642,7 @@
       const row = document.createElement('label');
       row.dataset.aaIncomeRow = '';
       row.dataset.aaIncomeId = String(item.id);
+      row.dataset.kind = item.kind || 'income';
       row.dataset.search = `${item.account_name} ${item.category} ${item.note} ${item.amount}`;
       row.className = 'flex cursor-pointer items-center justify-between gap-2 px-2.5 py-2 text-xs hover:bg-gray-50';
       const left = document.createElement('span');
@@ -633,7 +667,7 @@
       }
       left.append(box, text);
       const amountSpan = document.createElement('span');
-      amountSpan.className = 'shrink-0 font-mono text-green-600';
+      amountSpan.className = `shrink-0 font-mono ${item.kind === 'expense' ? 'text-red-600' : 'text-green-600'}`;
       amountSpan.textContent = item.amount;
       row.append(left, amountSpan);
       aaIncomeList.prepend(row);
@@ -646,6 +680,7 @@
   };
   kind.addEventListener('change', syncAa);
   aaToggle.addEventListener('change', syncAa);
+  aaExpenseSelect.addEventListener('change', syncAa);
   if (isPrivate) isPrivate.addEventListener('change', syncAa);
   if (aaSearch) aaSearch.addEventListener('input', filterIncomes);
   aaIncomeList.addEventListener('change', updateCount);

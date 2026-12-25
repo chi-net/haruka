@@ -472,10 +472,8 @@ pub async fn show(
             .get(&bill.account_id)
             .map(String::as_str)
             .unwrap_or(&default_currency);
-        let (native_amount, order_currency) = if bill.kind == "expense"
-            && refunds.has_aa_incomes(bill.id)
-        {
-            match refunds.aa_same_currency_net(&dek, bill, &account_currencies, &default_currency) {
+        let (native_amount, order_currency) = if refunds.has_any_offsets(bill.id) {
+            match refunds.same_currency_net(&dek, bill, &account_currencies, &default_currency) {
                 Some(same_net) => (same_net, bill_currency.to_string()),
                 None => (amount, default_currency.clone()),
             }
@@ -509,7 +507,7 @@ pub async fn show(
                 id: bill.id,
                 amount,
                 native_amount,
-                currency: bill_currency.to_string(),
+                currency: order_currency,
                 category: category_name,
                 account: account_name,
                 note: if bill.is_private {

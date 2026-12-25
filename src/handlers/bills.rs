@@ -57,6 +57,9 @@ pub(crate) struct LedgerRow {
     pub(crate) note: String,
     pub(crate) amount: String,
     pub(crate) aa_net_amount: String,
+    pub(crate) aa_surplus_amount: String,
+    pub(crate) aa_surplus_class: String,
+    pub(crate) aa_surplus_label: String,
     pub(crate) money_class: String,
     pub(crate) edit_url: String,
     pub(crate) share_url: String,
@@ -70,6 +73,7 @@ pub(crate) struct LedgerRow {
     pub(crate) is_expense: bool,
     pub(crate) is_aa: bool,
     pub(crate) aa_of_bill_id: Option<i64>,
+    pub(crate) refund_of_bill_id: Option<i64>,
     pub(crate) aa_parent: Option<AaLinkView>,
     pub(crate) aa_children: Vec<AaLinkView>,
     pub(crate) aa_children_summary: String,
@@ -78,13 +82,56 @@ pub(crate) struct LedgerRow {
 
 impl LedgerRow {
     pub(crate) fn has_actions(&self) -> bool {
-        self.aa_parent.is_some()
-            || (self.is_aa && !self.aa_children.is_empty())
+        self.bill_id > 0
+            || self.aa_parent.is_some()
+            || !self.aa_children.is_empty()
             || !self.detail_url.is_empty()
             || !self.share_url.is_empty()
             || !self.refund_url.is_empty()
             || !self.edit_url.is_empty()
             || !self.delete_action.is_empty()
+    }
+}
+
+fn format_offset_display(
+    incoming: bool,
+    signed_net: i64,
+    net_currency: &str,
+) -> (String, String, String, String) {
+    if signed_net < 0 {
+        if incoming {
+            (
+                currency::format(0, net_currency),
+                format!("-{}", currency::format(-signed_net, net_currency)),
+                "text-red-600".into(),
+                "抵扣后净支出".into(),
+            )
+        } else {
+            (
+                currency::format(0, net_currency),
+                format!("+{}", currency::format(-signed_net, net_currency)),
+                "text-green-600".into(),
+                "抵扣后净收入".into(),
+            )
+        }
+    } else if signed_net == 0 {
+        (
+            currency::format(0, net_currency),
+            String::new(),
+            String::new(),
+            String::new(),
+        )
+    } else {
+        (
+            format!(
+                "{}{}",
+                if incoming { "+" } else { "-" },
+                currency::format(signed_net, net_currency)
+            ),
+            String::new(),
+            String::new(),
+            String::new(),
+        )
     }
 }
 
@@ -98,7 +145,7 @@ pub(crate) fn expense_record_type(
         tags.push("分期");
     }
     if is_aa {
-        tags.push("AA");
+        tags.push("抵扣");
     }
     if !refund_status.is_empty() {
         tags.push(refund_status);
@@ -193,6 +240,7 @@ struct SavingsQuickOption {
 #[derive(Clone, Serialize)]
 struct AaIncomeOption {
     id: i64,
+    kind: String,
     happened_at: String,
     account_name: String,
     category: String,
@@ -204,6 +252,7 @@ struct AaIncomeOption {
 #[derive(Clone, Serialize)]
 struct AaExpenseOption {
     id: i64,
+    kind: String,
     label: String,
     selected: bool,
 }
@@ -248,6 +297,10 @@ struct BillDetailTemplate {
     note: String,
     amount: String,
     aa_net_amount: String,
+    aa_net_label: String,
+    aa_surplus_amount: String,
+    aa_surplus_class: String,
+    aa_surplus_label: String,
     refund_summary: String,
     money_class: String,
     edit_url: String,
@@ -301,6 +354,7 @@ struct BillFormTemplate {
     is_private: bool,
     is_aa: bool,
     aa_of_bill_id: i64,
+    allow_offset: bool,
     aa_income_options: Vec<AaIncomeOption>,
     aa_expense_options: Vec<AaExpenseOption>,
     metadata_only: bool,
@@ -497,7 +551,7 @@ impl LedgerFilter {
             "" => 0,
             raw => raw
                 .parse::<i64>()
-                .map_err(|_| bad_request("AA 账单组参数无效"))?
+                .map_err(|_| bad_request("抵扣账单组参数无效"))?
                 .max(0),
         };
         Ok(Self {
@@ -531,13 +585,46 @@ impl LedgerFilter {
             || self.aa_group > 0
     }
 
-    fn matches(&self, row: &LedgerRow) -> bool {
+    fn group_members(&self, rows: &[LedgerRow]) -> HashSet<i64> {
+        let mut members = HashSet::new();
+        if self.aa_group <= 0 {
+            return members;
+        }
+        members.insert(self.aa_group);
+        for row in rows {
+            if row.bill_id > 0
+                && (row.aa_of_bill_id == Some(self.aa_group)
+                    || row.refund_of_bill_id == Some(self.aa_group))
+            {
+                members.insert(row.bill_id);
+            }
+        }
+        // 同时纳入子支出关联的退款流水（如收入母单 ← 部分退款支出 ← 退款流水）
+        let snapshot: Vec<i64> = members.iter().copied().collect();
+        for row in rows {
+            if row.bill_id > 0
+                && row
+                    .refund_of_bill_id
+                    .is_some_and(|pid| snapshot.contains(&pid))
+            {
+                members.insert(row.bill_id);
+            }
+        }
+        members
+    }
+
+    fn matches(&self, row: &LedgerRow, group_members: &HashSet<i64>) -> bool {
         if self.aa_group > 0 {
-            return row.bill_id == self.aa_group || row.aa_of_bill_id == Some(self.aa_group);
+            return row.bill_id > 0 && group_members.contains(&row.bill_id);
         }
         let mut conditions = Vec::with_capacity(4);
         if self.aa_only {
-            conditions.push(row.is_aa || row.aa_of_bill_id.is_some());
+            conditions.push(
+                row.is_aa
+                    || row.aa_of_bill_id.is_some()
+                    || row.refund_of_bill_id.is_some()
+                    || !row.aa_children.is_empty(),
+            );
         }
         if self.start_date.is_some() || self.end_date.is_some() {
             let date = self.time_zone.date(row.sort_key);
@@ -625,9 +712,9 @@ fn parse_id_list(values: &[String]) -> HandlerResult<Vec<i64>> {
             }
             let id = trimmed
                 .parse::<i64>()
-                .map_err(|_| bad_request("AA 收入账单编号无效"))?;
+                .map_err(|_| bad_request("抵扣收入账单编号无效"))?;
             if id <= 0 {
-                return Err(bad_request("AA 收入账单编号无效"));
+                return Err(bad_request("抵扣收入账单编号无效"));
             }
             if seen.insert(id) {
                 ids.push(id);
@@ -644,9 +731,9 @@ fn parse_optional_aa_expense_id(value: &str) -> HandlerResult<Option<i64>> {
     }
     let id = trimmed
         .parse::<i64>()
-        .map_err(|_| bad_request("关联的 AA 支出账单编号无效"))?;
+        .map_err(|_| bad_request("关联的抵扣支出账单编号无效"))?;
     if id <= 0 {
-        return Err(bad_request("关联的 AA 支出账单编号无效"));
+        return Err(bad_request("关联的抵扣支出账单编号无效"));
     }
     Ok(Some(id))
 }
@@ -749,17 +836,14 @@ fn parse_form(form: BillFormData) -> HandlerResult<ParsedBill> {
     let happened_at = NaiveDateTime::parse_from_str(form.happened_at.trim(), TIME_FMT)
         .map_err(|_| bad_request("时间格式不正确"))?;
     super::validate_occurred_at(happened_at)?;
-    let aa_income_ids = if form.kind == "expense" {
-        parse_id_list(&form.aa_income_ids)?
-    } else {
-        Vec::new()
-    };
-    let is_aa = form.kind == "expense" && (form.is_aa || !aa_income_ids.is_empty());
-    let aa_of_bill_id = if form.kind == "income" {
-        parse_optional_aa_expense_id(&form.aa_of_bill_id)?
-    } else {
-        None
-    };
+    let aa_income_ids = parse_id_list(&form.aa_income_ids)?;
+    let is_aa = form.is_aa || !aa_income_ids.is_empty();
+    let aa_of_bill_id = parse_optional_aa_expense_id(&form.aa_of_bill_id)?;
+    if is_aa && aa_of_bill_id.is_some() {
+        return Err(bad_request(
+            "一笔账单不能同时作为抵扣母账单并挂钩到其他母账单",
+        ));
+    }
     Ok(ParsedBill {
         account_id,
         kind: form.kind,
@@ -1044,22 +1128,28 @@ async fn ledger_rows(
         let automatic_fee = transfer_fee_bill_ids.contains(&bill.id)
             || investment_fee_bill_ids.contains(&bill.id)
             || installment_fee_bill_ids.contains(&bill.id);
-        let aa_net_amount = if !incoming && bill.is_aa && refunds.has_aa_incomes(bill.id) {
-            let (net_cents, net_currency) = if let Some(same_net) =
-                refunds.aa_same_currency_net(dek, &bill, &account_currencies, &default_currency)
-            {
-                (same_net, bill_currency)
+        let (aa_net_amount, aa_surplus_amount, aa_surplus_class, aa_surplus_label) =
+            if refunds.has_any_offsets(bill.id) {
+                let (signed_net, net_currency) = if let Some(same_net) = refunds
+                    .same_currency_signed_net(dek, &bill, &account_currencies, &default_currency)
+                {
+                    (same_net, bill_currency)
+                } else {
+                    let signed = refunds
+                        .converted_signed_net(
+                            dek,
+                            &bill,
+                            &account_currencies,
+                            &default_currency,
+                            &rates,
+                        )
+                        .map_err(err500)?;
+                    (signed, default_currency.as_str())
+                };
+                format_offset_display(incoming, signed_net, net_currency)
             } else {
-                (converted, default_currency.as_str())
+                (String::new(), String::new(), String::new(), String::new())
             };
-            if net_cents == 0 {
-                currency::format(0, net_currency)
-            } else {
-                format!("-{}", currency::format(net_cents, net_currency))
-            }
-        } else {
-            String::new()
-        };
         let account_name = account_names
             .get(&bill.account_id)
             .cloned()
@@ -1067,16 +1157,17 @@ async fn ledger_rows(
         let (account_group, account_leaf) = split_account_display(&account_name);
         let refund_status = refunds.status(dek, &bill);
         let is_installment = installment_plan_ids.contains_key(&bill.id);
+        let is_offset_tagged = bill.is_aa || bill.aa_of_bill_id.is_some();
         rows.push(LedgerRow {
             bill_id: bill.id,
             happened_at: bill.happened_at.format(TIME_FMT).to_string(),
             record_type: if bill.refund_of_bill_id.is_some() {
                 "退款".into()
             } else if !refund_status.is_empty() {
-                expense_record_type(is_installment, !incoming && bill.is_aa, refund_status)
+                expense_record_type(is_installment, !incoming && is_offset_tagged, refund_status)
             } else if incoming {
-                if bill.aa_of_bill_id.is_some() {
-                    "收入(AA)".into()
+                if is_offset_tagged {
+                    "收入(抵扣)".into()
                 } else {
                     "收入".into()
                 }
@@ -1087,7 +1178,7 @@ async fn ledger_rows(
             } else if installment_fee_bill_ids.contains(&bill.id) {
                 "支出 · 分期费用（自动）".into()
             } else {
-                expense_record_type(is_installment, bill.is_aa, "")
+                expense_record_type(is_installment, is_offset_tagged, "")
             },
             account_name,
             account_group,
@@ -1102,6 +1193,9 @@ async fn ledger_rows(
                 currency::format(amount, bill_currency)
             ),
             aa_net_amount,
+            aa_surplus_amount,
+            aa_surplus_class,
+            aa_surplus_label,
             money_class: if incoming {
                 "text-green-600"
             } else {
@@ -1141,8 +1235,8 @@ async fn ledger_rows(
             },
             delete_confirm: if refunded_bill_ids.contains(&bill.id) {
                 "确认删除这条账单及其全部退款流水？账户余额将按净影响回滚。".into()
-            } else if refunds.has_aa_incomes(bill.id) {
-                "确认删除这条 AA 支出？已关联的 AA 收入会保留并恢复为普通收入。".into()
+            } else if refunds.has_offset_children(bill.id) {
+                "确认删除这条抵扣母账单？已关联的抵扣子账单会保留并恢复为普通账单。".into()
             } else {
                 "确认删除这条账单？".into()
             },
@@ -1152,6 +1246,7 @@ async fn ledger_rows(
             is_expense: !incoming,
             is_aa: bill.is_aa,
             aa_of_bill_id: bill.aa_of_bill_id,
+            refund_of_bill_id: bill.refund_of_bill_id,
             aa_parent: None,
             aa_children: Vec::new(),
             aa_children_summary: String::new(),
@@ -1161,14 +1256,15 @@ async fn ledger_rows(
     let mut aa_parent_labels: HashMap<i64, String> = HashMap::new();
     let mut aa_children_map: HashMap<i64, Vec<(NaiveDateTime, i64, String)>> = HashMap::new();
     for row in &rows {
-        if row.is_aa && row.bill_id > 0 {
+        if row.bill_id > 0 {
             let short = if row.note.is_empty() {
                 row.subject.as_str()
             } else {
                 row.note.as_str()
             };
             aa_parent_labels.insert(row.bill_id, format!("{short} {}", row.amount));
-        } else if let Some(parent_id) = row.aa_of_bill_id {
+        }
+        if let Some(parent_id) = row.aa_of_bill_id.or(row.refund_of_bill_id) {
             let short = if row.note.is_empty() {
                 row.account_name.as_str()
             } else {
@@ -1185,7 +1281,7 @@ async fn ledger_rows(
         children.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
     }
     for row in &mut rows {
-        if let Some(parent_id) = row.aa_of_bill_id {
+        if let Some(parent_id) = row.aa_of_bill_id.or(row.refund_of_bill_id) {
             if let Some(label) = aa_parent_labels.get(&parent_id) {
                 row.aa_parent = Some(AaLinkView {
                     bill_id: parent_id,
@@ -1195,23 +1291,21 @@ async fn ledger_rows(
                 });
             }
         }
-        if row.is_aa {
-            if let Some(children) = aa_children_map.get(&row.bill_id) {
-                row.aa_children_summary = children
-                    .iter()
-                    .map(|(_, _, label)| label.as_str())
-                    .collect::<Vec<_>>()
-                    .join("；");
-                row.aa_children = children
-                    .iter()
-                    .map(|(_, child_id, label)| AaLinkView {
-                        bill_id: *child_id,
-                        label: label.clone(),
-                        url: String::new(),
-                        is_hash: false,
-                    })
-                    .collect();
-            }
+        if let Some(children) = aa_children_map.get(&row.bill_id) {
+            row.aa_children_summary = children
+                .iter()
+                .map(|(_, _, label)| label.as_str())
+                .collect::<Vec<_>>()
+                .join("；");
+            row.aa_children = children
+                .iter()
+                .map(|(_, child_id, label)| AaLinkView {
+                    bill_id: *child_id,
+                    label: label.clone(),
+                    url: String::new(),
+                    is_hash: false,
+                })
+                .collect();
         }
     }
     if private_mode {
@@ -1274,6 +1368,9 @@ async fn ledger_rows(
                 )
             },
             aa_net_amount: String::new(),
+            aa_surplus_amount: String::new(),
+            aa_surplus_class: String::new(),
+            aa_surplus_label: String::new(),
             money_class: "text-blue-600".into(),
             edit_url: format!("/transfers/{}/edit", transfer.id),
             share_url: String::new(),
@@ -1293,6 +1390,7 @@ async fn ledger_rows(
             is_expense: false,
             is_aa: false,
             aa_of_bill_id: None,
+            refund_of_bill_id: None,
             aa_parent: None,
             aa_children: Vec::new(),
             aa_children_summary: String::new(),
@@ -1339,6 +1437,9 @@ async fn ledger_rows(
                 currency::format(amount, record_currency)
             ),
             aa_net_amount: String::new(),
+            aa_surplus_amount: String::new(),
+            aa_surplus_class: String::new(),
+            aa_surplus_label: String::new(),
             money_class: if incoming {
                 "text-green-600"
             } else {
@@ -1363,6 +1464,7 @@ async fn ledger_rows(
             is_expense: false,
             is_aa: false,
             aa_of_bill_id: None,
+            refund_of_bill_id: None,
             aa_parent: None,
             aa_children: Vec::new(),
             aa_children_summary: String::new(),
@@ -1403,6 +1505,9 @@ async fn ledger_rows(
             ),
             amount: currency::format(to_balance, adjustment_currency),
             aa_net_amount: String::new(),
+            aa_surplus_amount: String::new(),
+            aa_surplus_class: String::new(),
+            aa_surplus_label: String::new(),
             money_class: "text-amber-700".into(),
             edit_url: String::new(),
             share_url: String::new(),
@@ -1416,6 +1521,7 @@ async fn ledger_rows(
             is_expense: false,
             is_aa: false,
             aa_of_bill_id: None,
+            refund_of_bill_id: None,
             aa_parent: None,
             aa_children: Vec::new(),
             aa_children_summary: String::new(),
@@ -1579,10 +1685,11 @@ async fn export_csv_response(
     normalize_query(&mut query, advanced_search);
     let time_zone = time_zone.from_query(&query.time_zone)?;
     let filter = LedgerFilter::from_query(&query, time_zone)?;
-    let rows = ledger_rows(state, dek, time_zone, false, None)
-        .await?
+    let all_rows = ledger_rows(state, dek, time_zone, false, None).await?;
+    let group_members = filter.group_members(&all_rows);
+    let rows = all_rows
         .into_iter()
-        .filter(|row| filter.matches(row))
+        .filter(|row| filter.matches(row, &group_members))
         .collect::<Vec<_>>();
 
     let mut csv = String::from('\u{feff}');
@@ -1687,7 +1794,8 @@ async fn render_list(
                 .round_dp(1)
         )
     };
-    all_records.retain(|row| filter.matches(row));
+    let group_members = filter.group_members(&all_records);
+    all_records.retain(|row| filter.matches(row, &group_members));
     let total_records = all_records.len();
     let pagination = super::pagination(total_records, query.page, query.per_page);
     let page_by_bill_id: HashMap<i64, usize> = all_records
@@ -1898,55 +2006,81 @@ pub(crate) async fn unlink_aa_incomes_on<C: ConnectionTrait>(
     Ok(())
 }
 
-async fn validate_aa_expense_target_on<C: ConnectionTrait>(
+async fn validate_offset_parent_on<C: ConnectionTrait>(
     db: &C,
-    expense_bill_id: i64,
+    dek: &crypto::Dek,
+    parent_bill_id: i64,
+    child_kind: &str,
     is_private: bool,
 ) -> HandlerResult<()> {
-    let target = bill::Entity::find_by_id(expense_bill_id)
+    let expected_parent_kind = if child_kind == "income" {
+        "expense"
+    } else {
+        "income"
+    };
+    let target = bill::Entity::find_by_id(parent_bill_id)
         .one(db)
         .await
         .map_err(err500)?
-        .ok_or_else(|| bad_request("关联的 AA 支出账单不存在"))?;
-    if target.kind != "expense" || !target.is_aa || target.refund_of_bill_id.is_some() {
-        return Err(bad_request("只能关联到已标注为 AA 的支出账单"));
+        .ok_or_else(|| bad_request("关联的抵扣母账单不存在"))?;
+    if target.kind != expected_parent_kind
+        || !target.is_aa
+        || target.refund_of_bill_id.is_some()
+        || target.aa_of_bill_id.is_some()
+    {
+        return Err(bad_request("只能关联到已标注为抵扣的反向母账单"));
     }
     if target.is_private != is_private {
-        return Err(bad_request("普通账单与隐私账单不能互相建立 AA 关联"));
+        return Err(bad_request("普通账单与隐私账单不能互相建立抵扣关联"));
+    }
+    if target.kind == "expense" && super::refunds::is_fully_refunded_on(db, dek, &target).await? {
+        return Err(bad_request("全额退款的支出账单不允许作为抵扣母账单"));
     }
     Ok(())
 }
 
-async fn sync_aa_incomes_on<C: ConnectionTrait>(
+async fn sync_offset_children_on<C: ConnectionTrait>(
     db: &C,
-    expense_bill_id: i64,
+    dek: &crypto::Dek,
+    parent_bill_id: i64,
+    parent_kind: &str,
     is_private: bool,
-    selected_income_ids: &[i64],
+    selected_child_ids: &[i64],
 ) -> HandlerResult<()> {
-    let selected: HashSet<i64> = selected_income_ids.iter().copied().collect();
-    if selected.contains(&expense_bill_id) {
+    let expected_child_kind = if parent_kind == "expense" {
+        "income"
+    } else {
+        "expense"
+    };
+    let selected: HashSet<i64> = selected_child_ids.iter().copied().collect();
+    if selected.contains(&parent_bill_id) {
         return Err(bad_request("账单不能关联到自身"));
     }
-    for &income_id in selected_income_ids {
-        let income = bill::Entity::find_by_id(income_id)
+    for &child_id in selected_child_ids {
+        let child = bill::Entity::find_by_id(child_id)
             .one(db)
             .await
             .map_err(err500)?
-            .ok_or_else(|| bad_request("所选 AA 收入账单不存在"))?;
-        if income.kind != "income" || income.refund_of_bill_id.is_some() {
-            return Err(bad_request("只能勾选普通收入账单作为 AA 收入"));
+            .ok_or_else(|| bad_request("所选抵扣子账单不存在"))?;
+        if child.kind != expected_child_kind || child.refund_of_bill_id.is_some() || child.is_aa {
+            return Err(bad_request("只能勾选未设为母账单的反向账单作为抵扣子账单"));
         }
-        if income.is_private != is_private {
-            return Err(bad_request("普通账单与隐私账单不能互相建立 AA 关联"));
+        if child.is_private != is_private {
+            return Err(bad_request("普通账单与隐私账单不能互相建立抵扣关联"));
         }
-        if let Some(other_id) = income.aa_of_bill_id {
-            if other_id != expense_bill_id {
-                return Err(bad_request("所选收入已关联到其他 AA 支出，请先解除原关联"));
+        if child.kind == "expense" && super::refunds::is_fully_refunded_on(db, dek, &child).await? {
+            return Err(bad_request("全额退款的支出账单不允许用于抵扣"));
+        }
+        if let Some(other_id) = child.aa_of_bill_id {
+            if other_id != parent_bill_id {
+                return Err(bad_request(
+                    "所选账单已关联到其他抵扣母账单，请先解除原关联",
+                ));
             }
         }
     }
     let existing = bill::Entity::find()
-        .filter(bill::Column::AaOfBillId.eq(expense_bill_id))
+        .filter(bill::Column::AaOfBillId.eq(parent_bill_id))
         .all(db)
         .await
         .map_err(err500)?;
@@ -1957,10 +2091,10 @@ async fn sync_aa_incomes_on<C: ConnectionTrait>(
             active.update(db).await.map_err(err500)?;
         }
     }
-    if !selected_income_ids.is_empty() {
+    if !selected_child_ids.is_empty() {
         bill::Entity::update_many()
-            .col_expr(bill::Column::AaOfBillId, Expr::value(Some(expense_bill_id)))
-            .filter(bill::Column::Id.is_in(selected_income_ids.iter().copied()))
+            .col_expr(bill::Column::AaOfBillId, Expr::value(Some(parent_bill_id)))
+            .filter(bill::Column::Id.is_in(selected_child_ids.iter().copied()))
             .exec(db)
             .await
             .map_err(err500)?;
@@ -1968,7 +2102,8 @@ async fn sync_aa_incomes_on<C: ConnectionTrait>(
     Ok(())
 }
 
-fn format_aa_expense_label(
+fn format_offset_parent_label(
+    kind: &str,
     happened_at: NaiveDateTime,
     account_name: &str,
     category: &str,
@@ -1976,10 +2111,11 @@ fn format_aa_expense_label(
     note: &str,
 ) -> String {
     let date = happened_at.format("%Y-%m-%d");
+    let sign = if kind == "income" { "+" } else { "-" };
     if note.is_empty() {
-        format!("{date} · {account_name} · {category} · -{amount_text}")
+        format!("{date} · {account_name} · {category} · {sign}{amount_text}")
     } else {
-        format!("{date} · {account_name} · {category} · -{amount_text} · {note}")
+        format!("{date} · {account_name} · {category} · {sign}{amount_text} · {note}")
     }
 }
 
@@ -1987,8 +2123,8 @@ async fn load_aa_options(
     state: &AppState,
     dek: &crypto::Dek,
     is_private: bool,
-    editing_expense_id: Option<i64>,
-    selected_aa_expense_id: Option<i64>,
+    editing_parent_id: Option<i64>,
+    selected_parent_id: Option<i64>,
     exclude_bill_id: Option<i64>,
 ) -> HandlerResult<(Vec<AaIncomeOption>, Vec<AaExpenseOption>)> {
     let accounts = account::Entity::find()
@@ -2010,16 +2146,25 @@ async fn load_aa_options(
     let default_currency = currency::default_currency(state).await.map_err(err500)?;
     let all_bills = bill::Entity::find()
         .filter(bill::Column::IsPrivate.eq(is_private))
-        .filter(bill::Column::RefundOfBillId.is_null())
         .order_by_desc(bill::Column::HappenedAt)
         .order_by_desc(bill::Column::Id)
         .all(&state.db)
         .await
         .map_err(err500)?;
-    let mut income_options = Vec::new();
-    let mut expense_options = Vec::new();
+    let refunds = super::refunds::RefundTotals::new(dek, &all_bills);
+    let mut child_options = Vec::new();
+    let mut parent_options = Vec::new();
     for item in all_bills {
-        if exclude_bill_id == Some(item.id) {
+        if exclude_bill_id == Some(item.id) || item.refund_of_bill_id.is_some() {
+            continue;
+        }
+        let is_expense = item.kind == "expense";
+        let refund_status = if is_expense {
+            refunds.status(dek, &item)
+        } else {
+            ""
+        };
+        if refund_status == "已退款" {
             continue;
         }
         let account_name = account_names
@@ -2030,39 +2175,57 @@ async fn load_aa_options(
             .get(&item.account_id)
             .map(String::as_str)
             .unwrap_or(&default_currency);
-        let amount_text = currency::format(crypto::decrypt_cents(dek, &item.amount), bill_currency);
+        let raw_cents = crypto::decrypt_cents(dek, &item.amount);
+        let effective_cents = if is_expense && refund_status == "部分退款" {
+            refunds
+                .same_currency_net(dek, &item, &account_currencies, &default_currency)
+                .unwrap_or(raw_cents)
+        } else {
+            raw_cents
+        };
+        let amount_text = currency::format(effective_cents, bill_currency);
+        let raw_text = currency::format(raw_cents, bill_currency);
         let category = crypto::decrypt_string(dek, &item.category);
         let note = crypto::decrypt_string(dek, &item.note);
-        if item.kind == "income" {
-            let linked_here =
-                editing_expense_id.is_some() && item.aa_of_bill_id == editing_expense_id;
-            if linked_here || item.aa_of_bill_id.is_none() {
-                income_options.push(AaIncomeOption {
-                    id: item.id,
-                    happened_at: item.happened_at.format(TIME_FMT).to_string(),
-                    account_name,
-                    category,
-                    note,
-                    amount: format!("+{amount_text}"),
-                    checked: linked_here,
-                });
-            }
-        } else if item.kind == "expense" && item.is_aa {
-            expense_options.push(AaExpenseOption {
+        if item.is_aa && item.aa_of_bill_id.is_none() {
+            parent_options.push(AaExpenseOption {
                 id: item.id,
-                label: format_aa_expense_label(
+                kind: item.kind.clone(),
+                label: format_offset_parent_label(
+                    &item.kind,
                     item.happened_at,
                     &account_name,
                     &category,
                     &amount_text,
                     &note,
                 ),
-                selected: selected_aa_expense_id == Some(item.id),
+                selected: selected_parent_id == Some(item.id),
             });
+        } else {
+            let linked_here =
+                editing_parent_id.is_some() && item.aa_of_bill_id == editing_parent_id;
+            if linked_here || item.aa_of_bill_id.is_none() {
+                let sign = if item.kind == "income" { "+" } else { "-" };
+                let display_amount = if is_expense && refund_status == "部分退款" {
+                    format!("{sign}{amount_text}（原 {sign}{raw_text}）")
+                } else {
+                    format!("{sign}{amount_text}")
+                };
+                child_options.push(AaIncomeOption {
+                    id: item.id,
+                    kind: item.kind,
+                    happened_at: item.happened_at.format(TIME_FMT).to_string(),
+                    account_name,
+                    category,
+                    note,
+                    amount: display_amount,
+                    checked: linked_here,
+                });
+            }
         }
     }
-    income_options.sort_by(|a, b| b.checked.cmp(&a.checked));
-    Ok((income_options, expense_options))
+    child_options.sort_by(|a, b| b.checked.cmp(&a.checked));
+    Ok((child_options, parent_options))
 }
 
 pub async fn new_form(
@@ -2253,7 +2416,14 @@ pub async fn create(
     .await?;
     let transaction = state.db.begin().await.map_err(err500)?;
     if let Some(target_id) = parsed.aa_of_bill_id {
-        validate_aa_expense_target_on(&transaction, target_id, parsed.is_private).await?;
+        validate_offset_parent_on(
+            &transaction,
+            &dek,
+            target_id,
+            &parsed.kind,
+            parsed.is_private,
+        )
+        .await?;
     }
     let created_bill = bill::ActiveModel {
         account_id: Set(parsed.account_id),
@@ -2274,9 +2444,11 @@ pub async fn create(
     .await
     .map_err(err500)?;
     if parsed.is_aa && !parsed.aa_income_ids.is_empty() {
-        sync_aa_incomes_on(
+        sync_offset_children_on(
             &transaction,
+            &dek,
             created_bill.id,
+            &parsed.kind,
             parsed.is_private,
             &parsed.aa_income_ids,
         )
@@ -2311,7 +2483,9 @@ pub async fn create(
         let aa_expense_option = if !parsed.is_private && parsed.is_aa {
             Some(AaExpenseOption {
                 id: created_bill.id,
-                label: format_aa_expense_label(
+                kind: parsed.kind.clone(),
+                label: format_offset_parent_label(
+                    &parsed.kind,
                     parsed.happened_at,
                     &account_label,
                     &parsed.category,
@@ -2324,14 +2498,16 @@ pub async fn create(
             None
         };
         let aa_income_option =
-            if !parsed.is_private && parsed.kind == "income" && parsed.aa_of_bill_id.is_none() {
+            if !parsed.is_private && !parsed.is_aa && parsed.aa_of_bill_id.is_none() {
+                let sign = if parsed.kind == "income" { "+" } else { "-" };
                 Some(AaIncomeOption {
                     id: created_bill.id,
+                    kind: parsed.kind,
                     happened_at: parsed.happened_at.format(TIME_FMT).to_string(),
                     account_name: account_label,
                     category: parsed.category,
                     note: parsed.note,
-                    amount: format!("+{amount_text}"),
+                    amount: format!("{sign}{amount_text}"),
                     checked: false,
                 })
             } else {
@@ -2581,11 +2757,26 @@ pub async fn detail(
         None => None,
     };
 
+    let aa_child_expense_ids: Vec<i64> = aa_children_models
+        .iter()
+        .filter(|item| item.kind == "expense")
+        .map(|item| item.id)
+        .collect();
+    let aa_child_refunds = if aa_child_expense_ids.is_empty() {
+        Vec::new()
+    } else {
+        bill::Entity::find()
+            .filter(bill::Column::RefundOfBillId.is_in(aa_child_expense_ids))
+            .all(&state.db)
+            .await
+            .map_err(err500)?
+    };
     let refunds = super::refunds::RefundTotals::new(
         &dek,
         std::iter::once(&b)
             .chain(refund_children_models.iter())
-            .chain(aa_children_models.iter()),
+            .chain(aa_children_models.iter())
+            .chain(aa_child_refunds.iter()),
     );
     let incoming = b.kind == "income";
     let amount_cents = crypto::decrypt_cents(&dek, &b.amount);
@@ -2605,9 +2796,11 @@ pub async fn detail(
         String::new()
     };
 
-    let aa_net_amount = if !incoming && refunds.has_aa_incomes(b.id) {
-        let net_cents = if let Some(same_net) =
-            refunds.aa_same_currency_net(&dek, &b, &account_currencies, &bill_currency)
+    let (aa_net_amount, aa_surplus_amount, aa_surplus_class, aa_surplus_label) = if refunds
+        .has_any_offsets(b.id)
+    {
+        let signed_net = if let Some(same_net) =
+            refunds.same_currency_signed_net(&dek, &b, &account_currencies, &bill_currency)
         {
             same_net
         } else {
@@ -2622,24 +2815,33 @@ pub async fn detail(
                 currency::RateTable::load(&state, needed, &bill_currency, time_zone.today()).await
             {
                 refunds
-                    .converted_amount(&dek, &b, &account_currencies, &bill_currency, &rates)
+                    .converted_signed_net(&dek, &b, &account_currencies, &bill_currency, &rates)
                     .unwrap_or_else(|_| refunds.amount(&dek, &b))
             } else {
                 refunds.amount(&dek, &b)
             }
         };
-        format!("-{}", currency::format(net_cents, &bill_currency))
+        format_offset_display(incoming, signed_net, &bill_currency)
     } else {
-        String::new()
+        (String::new(), String::new(), String::new(), String::new())
     };
+    let aa_net_label = if incoming {
+        "抵扣后净入账"
+    } else if !aa_children_models.is_empty() {
+        "抵扣后自付"
+    } else {
+        "退款后净支出"
+    }
+    .to_string();
 
+    let is_offset_tagged = b.is_aa || b.aa_of_bill_id.is_some();
     let record_type = if b.refund_of_bill_id.is_some() {
         "退款".into()
     } else if !refund_status.is_empty() {
-        expense_record_type(plan.is_some(), !incoming && b.is_aa, refund_status)
+        expense_record_type(plan.is_some(), !incoming && is_offset_tagged, refund_status)
     } else if incoming {
-        if b.aa_of_bill_id.is_some() {
-            "收入(AA)".into()
+        if is_offset_tagged {
+            "收入(抵扣)".into()
         } else {
             "收入".into()
         }
@@ -2650,7 +2852,7 @@ pub async fn detail(
     } else if is_installment_fee {
         "支出 · 分期费用（自动）".into()
     } else {
-        expense_record_type(plan.is_some(), b.is_aa, "")
+        expense_record_type(plan.is_some(), is_offset_tagged, "")
     };
 
     let to_related = |item: &bill::Model| -> BillRelatedItem {
@@ -2727,9 +2929,9 @@ pub async fn detail(
     } else {
         "/bills"
     };
-    let aa_group_url = if let Some(parent_id) = b.aa_of_bill_id {
+    let aa_group_url = if let Some(parent_id) = b.aa_of_bill_id.or(b.refund_of_bill_id) {
         format!("{base_list_url}?aa_group={parent_id}")
-    } else if b.is_aa && !aa_children_models.is_empty() {
+    } else if !aa_children_models.is_empty() || !refund_children_models.is_empty() {
         format!("{base_list_url}?aa_group={}", b.id)
     } else {
         String::new()
@@ -2766,7 +2968,7 @@ pub async fn detail(
     let delete_confirm = if !refund_children_models.is_empty() {
         "确认删除这条账单及其全部退款流水？账户余额将按净影响回滚。".into()
     } else if !aa_children_models.is_empty() {
-        "确认删除这条 AA 支出？已关联的 AA 收入会保留并恢复为普通收入。".into()
+        "确认删除这条抵扣母账单？已关联的抵扣子账单会保留并恢复为普通账单。".into()
     } else {
         "确认删除这条账单？".into()
     };
@@ -2792,6 +2994,10 @@ pub async fn detail(
             currency::format(amount_cents, &bill_currency)
         ),
         aa_net_amount,
+        aa_net_label,
+        aa_surplus_amount,
+        aa_surplus_class,
+        aa_surplus_label,
         refund_summary,
         money_class: if incoming {
             "text-green-600"
@@ -2879,10 +3085,10 @@ pub async fn edit_form(
         categories.retain(|category| category.kind == "expense");
     }
     let metadata_hint = if plan.is_some() {
-        "分期账单仅可修改分类与备注（可同时标注 AA 关联）；金额、账户、时间、隐私状态及分期计划保持不变。"
+        "分期账单仅可修改分类与备注（可同时标注抵扣关联）；金额、账户、时间、隐私状态及分期计划保持不变。"
             .to_string()
     } else if partially_refunded {
-        "部分退款账单仅可修改分类、备注与 AA 关联；金额、账户、时间与隐私状态保持不变。".to_string()
+        "部分退款账单仅可修改分类、备注与抵扣关联；金额、账户、时间与隐私状态保持不变。".to_string()
     } else {
         String::new()
     };
@@ -2903,15 +3109,20 @@ pub async fn edit_form(
                 "/bills".into()
             }
         });
-    let (aa_income_options, aa_expense_options) = load_aa_options(
-        &state,
-        &dek,
-        b.is_private,
-        (b.kind == "expense").then_some(b.id),
-        b.aa_of_bill_id,
-        Some(b.id),
-    )
-    .await?;
+    let fully_refunded = super::refunds::is_fully_refunded_on(&state.db, &dek, &b).await?;
+    let (aa_income_options, aa_expense_options) = if fully_refunded {
+        (Vec::new(), Vec::new())
+    } else {
+        load_aa_options(
+            &state,
+            &dek,
+            b.is_private,
+            Some(b.id),
+            b.aa_of_bill_id,
+            Some(b.id),
+        )
+        .await?
+    };
     let html = BillFormTemplate {
         heading,
         action: format!("/bills/{id}/edit"),
@@ -2926,6 +3137,7 @@ pub async fn edit_form(
         is_private: b.is_private,
         is_aa: b.is_aa,
         aa_of_bill_id: b.aa_of_bill_id.unwrap_or(0),
+        allow_offset: !fully_refunded,
         aa_income_options,
         aa_expense_options,
         metadata_only,
@@ -2994,40 +3206,70 @@ pub async fn update(
             || form.amount.is_some()
             || form.happened_at.is_some()
             || form.is_private.is_some()
-            || form.aa_of_bill_id.is_some()
         {
             return Err(bad_request(if plan.is_some() {
-                "分期账单仅允许修改分类、备注与 AA 关联"
+                "分期账单仅允许修改分类、备注与抵扣关联"
             } else {
-                "部分退款账单仅允许修改分类、备注与 AA 关联"
+                "部分退款账单仅允许修改分类、备注与抵扣关联"
             }));
         }
         let category_name = form.category.trim();
         let category = selected_category(&state, &dek, "expense", category_name).await?;
         let is_private = b.is_private;
-        let update_aa =
-            form.aa_form_present || form.is_aa.is_some() || !form.aa_income_ids.is_empty();
-        let aa_income_ids = if update_aa {
+        let fully_refunded = super::refunds::is_fully_refunded_on(&state.db, &dek, &b).await?;
+        let update_aa = form.aa_form_present
+            || form.is_aa.is_some()
+            || !form.aa_income_ids.is_empty()
+            || form.aa_of_bill_id.is_some();
+        let aa_child_ids = if update_aa {
             parse_id_list(&form.aa_income_ids)?
         } else {
             Vec::new()
         };
         let next_is_aa = if update_aa {
-            form.is_aa.unwrap_or(false) || !aa_income_ids.is_empty()
+            form.is_aa.unwrap_or(false) || !aa_child_ids.is_empty()
         } else {
             b.is_aa
         };
+        let next_aa_of_bill_id = if update_aa {
+            parse_optional_aa_expense_id(form.aa_of_bill_id.as_deref().unwrap_or(""))?
+        } else {
+            b.aa_of_bill_id
+        };
+        if next_is_aa && next_aa_of_bill_id.is_some() {
+            return Err(bad_request(
+                "一笔账单不能同时作为抵扣母账单并挂钩到其他母账单",
+            ));
+        }
+        if fully_refunded && update_aa && (next_is_aa || next_aa_of_bill_id.is_some()) {
+            return Err(bad_request("全额退款的支出账单不允许设置抵扣"));
+        }
         let transaction = state.db.begin().await.map_err(err500)?;
+        if let Some(target_id) = next_aa_of_bill_id {
+            if target_id == id {
+                return Err(bad_request("账单不能关联到自身"));
+            }
+            validate_offset_parent_on(&transaction, &dek, target_id, "expense", is_private).await?;
+        }
         let mut active = b.into_active_model();
         active.category = Set(crypto::encrypt(&dek, category_name.as_bytes()));
         active.category_id = Set(Some(category.id));
         active.is_food = Set(category.is_food);
         active.is_aa = Set(next_is_aa);
+        active.aa_of_bill_id = Set(next_aa_of_bill_id);
         active.note = Set(crypto::encrypt(&dek, form.note.trim().as_bytes()));
         active.update(&transaction).await.map_err(err500)?;
         if update_aa {
             if next_is_aa {
-                sync_aa_incomes_on(&transaction, id, is_private, &aa_income_ids).await?;
+                sync_offset_children_on(
+                    &transaction,
+                    &dek,
+                    id,
+                    "expense",
+                    is_private,
+                    &aa_child_ids,
+                )
+                .await?;
             } else {
                 unlink_aa_incomes_on(&transaction, id).await?;
             }
@@ -3095,38 +3337,42 @@ pub async fn update(
     let old_is_private = b.is_private;
     let old_is_aa = b.is_aa;
     let old_aa_of_bill_id = b.aa_of_bill_id;
-    let update_expense_aa = aa_form_present || is_aa_explicit || aa_income_ids_explicit;
-    let update_income_aa = aa_form_present || aa_of_bill_id_explicit;
-    let next_is_aa = if parsed.kind == "expense" {
-        if update_expense_aa {
-            parsed.is_aa
-        } else {
-            old_is_aa
-        }
+    let update_offset =
+        aa_form_present || is_aa_explicit || aa_income_ids_explicit || aa_of_bill_id_explicit;
+    let next_is_aa = if update_offset {
+        parsed.is_aa
+    } else if old_kind == parsed.kind {
+        old_is_aa
     } else {
         false
     };
-    let next_aa_of_bill_id = if parsed.kind == "income" {
-        if update_income_aa {
-            parsed.aa_of_bill_id
-        } else {
-            old_aa_of_bill_id
-        }
+    let next_aa_of_bill_id = if update_offset {
+        parsed.aa_of_bill_id
+    } else if old_kind == parsed.kind {
+        old_aa_of_bill_id
     } else {
         None
     };
+    if next_is_aa && next_aa_of_bill_id.is_some() {
+        return Err(bad_request(
+            "一笔账单不能同时作为抵扣母账单并挂钩到其他母账单",
+        ));
+    }
     let transaction = state.db.begin().await.map_err(err500)?;
-    if parsed.kind == "income" {
-        if let Some(target_id) = next_aa_of_bill_id {
-            if target_id == id {
-                return Err(bad_request("账单不能关联到自身"));
-            }
-            validate_aa_expense_target_on(&transaction, target_id, parsed.is_private).await?;
+    if let Some(target_id) = next_aa_of_bill_id {
+        if target_id == id {
+            return Err(bad_request("账单不能关联到自身"));
         }
-        if old_kind == "expense" {
-            unlink_aa_incomes_on(&transaction, id).await?;
-        }
-    } else if old_is_private != parsed.is_private && !update_expense_aa {
+        validate_offset_parent_on(
+            &transaction,
+            &dek,
+            target_id,
+            &parsed.kind,
+            parsed.is_private,
+        )
+        .await?;
+    }
+    if old_is_private != parsed.is_private && !update_offset {
         if bill::Entity::find()
             .filter(bill::Column::AaOfBillId.eq(id))
             .one(&transaction)
@@ -3134,8 +3380,11 @@ pub async fn update(
             .map_err(err500)?
             .is_some()
         {
-            return Err(bad_request("更改隐私状态前请先解除已关联的 AA 收入"));
+            return Err(bad_request("更改隐私状态前请先解除已关联的抵扣子账单"));
         }
+    }
+    if old_kind != parsed.kind && !update_offset {
+        unlink_aa_incomes_on(&transaction, id).await?;
     }
     let mut active = b.into_active_model();
     active.account_id = Set(parsed.account_id);
@@ -3150,9 +3399,17 @@ pub async fn update(
     active.note = Set(crypto::encrypt(&dek, parsed.note.as_bytes()));
     active.happened_at = Set(parsed.happened_at);
     active.update(&transaction).await.map_err(err500)?;
-    if parsed.kind == "expense" && update_expense_aa {
+    if update_offset {
         if next_is_aa {
-            sync_aa_incomes_on(&transaction, id, parsed.is_private, &parsed.aa_income_ids).await?;
+            sync_offset_children_on(
+                &transaction,
+                &dek,
+                id,
+                &parsed.kind,
+                parsed.is_private,
+                &parsed.aa_income_ids,
+            )
+            .await?;
         } else {
             unlink_aa_incomes_on(&transaction, id).await?;
         }

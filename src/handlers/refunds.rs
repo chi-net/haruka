@@ -23,10 +23,10 @@ type HandlerResult<T> = Result<T, (StatusCode, String)>;
 const TIME_FMT: &str = "%Y-%m-%dT%H:%M";
 const REFUND_CATEGORY: &str = "退款收入";
 
-/// Refunds and AA incomes remain real cash flows, while statistics offset them against the linked expense.
+/// Refunds and offset children remain real cash flows, while statistics offset them against the linked parent.
 pub(crate) struct RefundTotals {
     refunded: HashMap<i64, i64>,
-    aa_incomes: HashMap<i64, Vec<(i64, i64)>>,
+    offset_children: HashMap<i64, Vec<(i64, i64, i64)>>,
 }
 
 impl RefundTotals {
@@ -35,24 +35,30 @@ impl RefundTotals {
         bills: impl IntoIterator<Item = &'a bill::Model>,
     ) -> Self {
         let mut refunded = HashMap::new();
-        let mut aa_incomes: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
+        let mut offset_children: HashMap<i64, Vec<(i64, i64, i64)>> = HashMap::new();
         for item in bills {
             if let Some(original) = item.refund_of_bill_id {
                 let total = refunded.entry(original).or_insert(0_i64);
                 *total = total.saturating_add(crypto::decrypt_cents(dek, &item.amount));
-            } else if let Some(original) = item.aa_of_bill_id {
-                if item.kind == "income" {
-                    aa_incomes
-                        .entry(original)
-                        .or_default()
-                        .push((item.account_id, crypto::decrypt_cents(dek, &item.amount)));
+            } else if let Some(parent) = item.aa_of_bill_id {
+                if matches!(item.kind.as_str(), "income" | "expense") {
+                    offset_children.entry(parent).or_default().push((
+                        item.id,
+                        item.account_id,
+                        crypto::decrypt_cents(dek, &item.amount),
+                    ));
                 }
             }
         }
         Self {
             refunded,
-            aa_incomes,
+            offset_children,
         }
+    }
+
+    fn child_effective_cents(&self, child_id: i64, raw_cents: i64) -> i64 {
+        let refunded = self.refunded.get(&child_id).copied().unwrap_or(0);
+        raw_cents.saturating_sub(refunded).max(0)
     }
 
     pub(crate) fn amount(&self, dek: &crypto::Dek, item: &bill::Model) -> i64 {
@@ -63,28 +69,24 @@ impl RefundTotals {
             return 0;
         }
         let amount = crypto::decrypt_cents(dek, &item.amount);
-        if item.kind == "expense" {
-            let refund_total = self.refunded.get(&item.id).copied().unwrap_or(0);
-            let aa_total = self
-                .aa_incomes
-                .get(&item.id)
-                .map(|items| {
-                    items
-                        .iter()
-                        .fold(0_i64, |acc, &(_, cents)| acc.saturating_add(cents))
+        let refund_total = self.refunded.get(&item.id).copied().unwrap_or(0);
+        let child_total = self
+            .offset_children
+            .get(&item.id)
+            .map(|items| {
+                items.iter().fold(0_i64, |acc, &(cid, _, raw)| {
+                    acc.saturating_add(self.child_effective_cents(cid, raw))
                 })
-                .unwrap_or(0);
-            amount
-                .saturating_sub(refund_total)
-                .saturating_sub(aa_total)
-                .max(0)
-        } else {
-            amount
-        }
+            })
+            .unwrap_or(0);
+        amount
+            .saturating_sub(refund_total)
+            .saturating_sub(child_total)
+            .max(0)
     }
 
-    /// Converts the net bill amount to default currency, offsetting refunds and same-currency AA
-    /// incomes in native cents first and subtracting any cross-currency AA incomes after conversion.
+    /// Converts the net bill amount to default currency, offsetting refunds and same-currency
+    /// linked children in native cents first and subtracting cross-currency children after conversion.
     pub(crate) fn converted_amount(
         &self,
         dek: &crypto::Dek,
@@ -99,76 +101,101 @@ impl RefundTotals {
         {
             return Ok(0);
         }
-        let bill_currency = account_currencies
-            .get(&item.account_id)
-            .map(String::as_str)
-            .unwrap_or(default_currency);
-        let amount = crypto::decrypt_cents(dek, &item.amount);
-        if item.kind != "expense" {
-            return rates.convert(amount, bill_currency);
-        }
-        let refund_total = self.refunded.get(&item.id).copied().unwrap_or(0);
-        let mut same_currency_aa = 0_i64;
-        let mut cross_currency_aa_default = 0_i64;
-        if let Some(incomes) = self.aa_incomes.get(&item.id) {
-            for &(income_account_id, cents) in incomes {
-                let income_currency = account_currencies
-                    .get(&income_account_id)
-                    .map(String::as_str)
-                    .unwrap_or(default_currency);
-                if income_currency == bill_currency {
-                    same_currency_aa = same_currency_aa.saturating_add(cents);
-                } else {
-                    let converted = rates.convert(cents, income_currency)?;
-                    cross_currency_aa_default = cross_currency_aa_default.saturating_add(converted);
-                }
-            }
-        }
-        let native_net = amount
-            .saturating_sub(refund_total)
-            .saturating_sub(same_currency_aa)
-            .max(0);
-        let converted_net = rates.convert(native_net, bill_currency)?;
-        Ok(converted_net
-            .saturating_sub(cross_currency_aa_default)
-            .max(0))
+        self.converted_signed_net(dek, item, account_currencies, default_currency, rates)
+            .map(|net| net.max(0))
     }
 
-    pub(crate) fn has_aa_incomes(&self, bill_id: i64) -> bool {
-        self.aa_incomes.contains_key(&bill_id)
+    pub(crate) fn has_offset_children(&self, bill_id: i64) -> bool {
+        self.offset_children.contains_key(&bill_id)
     }
 
-    pub(crate) fn aa_same_currency_net(
+    pub(crate) fn has_any_offsets(&self, bill_id: i64) -> bool {
+        self.refunded.contains_key(&bill_id) || self.offset_children.contains_key(&bill_id)
+    }
+
+    pub(crate) fn same_currency_signed_net(
         &self,
         dek: &crypto::Dek,
         item: &bill::Model,
         account_currencies: &HashMap<i64, String>,
         default_currency: &str,
     ) -> Option<i64> {
-        let incomes = self.aa_incomes.get(&item.id)?;
         let bill_currency = account_currencies
             .get(&item.account_id)
             .map(String::as_str)
             .unwrap_or(default_currency);
-        let mut same_currency_aa = 0_i64;
-        for &(income_account_id, cents) in incomes {
-            let income_currency = account_currencies
-                .get(&income_account_id)
-                .map(String::as_str)
-                .unwrap_or(default_currency);
-            if income_currency != bill_currency {
-                return None;
+        let mut same_currency_children = 0_i64;
+        if let Some(children) = self.offset_children.get(&item.id) {
+            for &(child_id, child_account_id, raw_cents) in children {
+                let child_currency = account_currencies
+                    .get(&child_account_id)
+                    .map(String::as_str)
+                    .unwrap_or(default_currency);
+                if child_currency != bill_currency {
+                    return None;
+                }
+                same_currency_children = same_currency_children
+                    .saturating_add(self.child_effective_cents(child_id, raw_cents));
             }
-            same_currency_aa = same_currency_aa.saturating_add(cents);
         }
         let refund_total = self.refunded.get(&item.id).copied().unwrap_or(0);
         let amount = crypto::decrypt_cents(dek, &item.amount);
         Some(
             amount
                 .saturating_sub(refund_total)
-                .saturating_sub(same_currency_aa)
-                .max(0),
+                .saturating_sub(same_currency_children),
         )
+    }
+
+    pub(crate) fn same_currency_net(
+        &self,
+        dek: &crypto::Dek,
+        item: &bill::Model,
+        account_currencies: &HashMap<i64, String>,
+        default_currency: &str,
+    ) -> Option<i64> {
+        self.same_currency_signed_net(dek, item, account_currencies, default_currency)
+            .map(|net| net.max(0))
+    }
+
+    /// Returns the signed net amount converted to default currency (negative means offsets exceeded the original amount).
+    pub(crate) fn converted_signed_net(
+        &self,
+        dek: &crypto::Dek,
+        item: &bill::Model,
+        account_currencies: &HashMap<i64, String>,
+        default_currency: &str,
+        rates: &currency::RateTable,
+    ) -> Result<i64, String> {
+        let bill_currency = account_currencies
+            .get(&item.account_id)
+            .map(String::as_str)
+            .unwrap_or(default_currency);
+        let amount = crypto::decrypt_cents(dek, &item.amount);
+        let refund_total = self.refunded.get(&item.id).copied().unwrap_or(0);
+        let mut same_currency_children = 0_i64;
+        let mut cross_currency_children_default = 0_i64;
+        if let Some(children) = self.offset_children.get(&item.id) {
+            for &(child_id, child_account_id, raw_cents) in children {
+                let effective = self.child_effective_cents(child_id, raw_cents);
+                let child_currency = account_currencies
+                    .get(&child_account_id)
+                    .map(String::as_str)
+                    .unwrap_or(default_currency);
+                if child_currency == bill_currency {
+                    same_currency_children = same_currency_children.saturating_add(effective);
+                } else {
+                    let converted = rates.convert(effective, child_currency)?;
+                    cross_currency_children_default =
+                        cross_currency_children_default.saturating_add(converted);
+                }
+            }
+        }
+        let native_signed = amount
+            .saturating_sub(refund_total)
+            .saturating_sub(same_currency_children);
+        let converted_native = rates.convert(native_signed, bill_currency)?;
+        Ok(converted_native.saturating_sub(cross_currency_children_default))
     }
 
     pub(crate) fn status(&self, dek: &crypto::Dek, item: &bill::Model) -> &'static str {
@@ -326,6 +353,18 @@ pub(crate) async fn is_partially_refunded(
     Ok(refunded > 0 && remaining > 0)
 }
 
+pub(crate) async fn is_fully_refunded_on<C: ConnectionTrait>(
+    db: &C,
+    dek: &crypto::Dek,
+    bill: &bill::Model,
+) -> HandlerResult<bool> {
+    if bill.kind != "expense" || bill.refund_of_bill_id.is_some() {
+        return Ok(false);
+    }
+    let (_, refunded, remaining) = refund_totals(db, dek, bill).await?;
+    Ok(refunded > 0 && remaining == 0)
+}
+
 pub(crate) async fn ensure_editable(state: &AppState, bill: &bill::Model) -> HandlerResult<()> {
     if bill.refund_of_bill_id.is_some() {
         return Err(bad_request("退款收入不能编辑；如需更正，请删除后重新退款"));
@@ -391,7 +430,7 @@ pub(crate) async fn record_refund_on(
     }
     super::accounts::ensure_balance_delta_on(tx, dek, original.account_id, amount).await?;
     let category_id = refund_category(tx, dek).await?;
-    bill::ActiveModel {
+    let inserted = bill::ActiveModel {
         account_id: Set(original.account_id),
         kind: Set("income".into()),
         amount: Set(crypto::encrypt_cents(dek, amount)),
@@ -407,7 +446,14 @@ pub(crate) async fn record_refund_on(
     }
     .insert(tx)
     .await
-    .map_err(err500)
+    .map_err(err500)?;
+    // 全额退款后该支出不再允许作为收入的抵扣子账单，自动解除其挂钩。
+    if amount == remaining && original.aa_of_bill_id.is_some() {
+        let mut active: bill::ActiveModel = original.clone().into();
+        active.aa_of_bill_id = Set(None);
+        active.update(tx).await.map_err(err500)?;
+    }
+    Ok(inserted)
 }
 
 pub async fn new_form(

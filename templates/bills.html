@@ -65,7 +65,7 @@
       <option value="100" {% if per_page == 100 %}selected{% endif %}>100 条/页</option>
       <option value="200" {% if per_page == 200 %}selected{% endif %}>200 条/页</option>
     </select>
-    <label class="inline-flex cursor-pointer items-center gap-1.5 text-sm text-gray-600"><input type="checkbox" name="aa_only" value="true" onchange="this.form.requestSubmit()" {% if aa_only %}checked{% endif %}> 仅看 AA</label>
+    <label class="inline-flex cursor-pointer items-center gap-1.5 text-sm text-gray-600"><input type="checkbox" name="aa_only" value="true" onchange="this.form.requestSubmit()" {% if aa_only %}checked{% endif %}> 仅看抵扣</label>
     {% if advanced_search %}
     <select name="mode" class="border border-gray-300 rounded px-2 py-1.5 text-sm bg-white">
       <option value="and" {% if search_mode == "and" %}selected{% endif %}>全部条件都满足</option>
@@ -95,7 +95,7 @@
 </form>
 {% if aa_group > 0 %}
 <div class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-sm text-blue-800">
-  <span>正在查看 AA 账单组（母账单及关联子账单）</span>
+  <span>正在查看抵扣账单组（母账单及关联子账单）</span>
   <a href="{{ search_action }}?time_zone={{ time_zone|urlencode }}" class="text-blue-700 font-medium hover:underline">返回全部账单</a>
 </div>
 {% endif %}
@@ -180,7 +180,17 @@
       </td>
       <td class="px-3 py-2 text-right font-mono whitespace-nowrap">
         {% if !record.aa_net_amount.is_empty() %}
-        <span class="mr-1.5 text-xs text-gray-400 line-through">{{ record.amount }}</span><span class="{{ record.money_class }}">{{ record.aa_net_amount }}</span>
+          {% if !record.aa_surplus_amount.is_empty() %}
+          <span class="group inline-flex items-baseline gap-1.5 cursor-default" title="{{ record.aa_surplus_label }} {{ record.aa_surplus_amount }}">
+            <span class="text-xs text-gray-400 line-through">{{ record.amount }}</span>
+            <span class="inline-grid justify-items-end">
+              <span class="col-start-1 row-start-1 underline decoration-dotted underline-offset-4 transition-opacity group-hover:opacity-0 {{ record.money_class }}">{{ record.aa_net_amount }}</span>
+              <span class="col-start-1 row-start-1 opacity-0 transition-opacity group-hover:opacity-100 {{ record.aa_surplus_class }}">{{ record.aa_surplus_amount }}</span>
+            </span>
+          </span>
+          {% else %}
+          <span class="mr-1.5 text-xs text-gray-400 line-through">{{ record.amount }}</span><span class="{{ record.money_class }}">{{ record.aa_net_amount }}</span>
+          {% endif %}
         {% else %}
         <span class="{{ record.money_class }}">{{ record.amount }}</span>
         {% endif %}
@@ -197,10 +207,10 @@
             {% when Some with (parent) %}
             <a href="{{ parent.url }}" {% if parent.is_hash %}hx-boost="false"{% endif %} title="{{ parent.label }}" class="block px-3 py-1.5 text-left text-sm text-blue-600 hover:bg-gray-100">母账单</a>
             {% when None %}
-            {% if record.is_aa && !record.aa_children.is_empty() %}
+            {% endmatch %}
+            {% if !record.aa_children.is_empty() %}
             <a href="{{ record.aa_group_url }}" title="{{ record.aa_children_summary }}" class="block px-3 py-1.5 text-left text-sm text-blue-600 hover:bg-gray-100">子账单({{ record.aa_children.len() }})</a>
             {% endif %}
-            {% endmatch %}
             {% if !record.detail_url.is_empty() %}
             <a href="{{ record.detail_url }}" class="block px-3 py-1.5 text-left text-sm text-blue-600 hover:bg-gray-100">{% if record.detail_url.starts_with("/debt-requests") %}借还请求与证明{% else %}查看分期{% endif %}</a>
             {% endif %}

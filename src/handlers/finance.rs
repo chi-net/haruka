@@ -239,14 +239,19 @@ async fn infer_income(
     by_id: &HashMap<i64, &account::Model>,
 ) -> HandlerResult<(IncomeView, Option<i64>)> {
     let windows = planning::complete_months(zone.today(), config.income_months).map_err(err500)?;
-    let records: Vec<_> = bill::Entity::find()
-        .filter(bill::Column::Kind.eq("income"))
-        .filter(bill::Column::RefundOfBillId.is_null())
-        .filter(bill::Column::AaOfBillId.is_null())
-        .all(&state.db)
-        .await
-        .map_err(err500)?
-        .into_iter()
+    let all_bills = bill::Entity::find().all(&state.db).await.map_err(err500)?;
+    let refunds = super::refunds::RefundTotals::new(dek, &all_bills);
+    let account_currencies: HashMap<i64, String> = by_id
+        .iter()
+        .map(|(&id, account)| (id, account.currency.clone()))
+        .collect();
+    let records: Vec<_> = all_bills
+        .iter()
+        .filter(|item| {
+            item.kind == "income"
+                && item.refund_of_bill_id.is_none()
+                && item.aa_of_bill_id.is_none()
+        })
         .filter(|item| {
             let date = zone.date(item.happened_at);
             date >= windows[0].0 && date < windows[windows.len() - 1].1
@@ -254,17 +259,29 @@ async fn infer_income(
         .collect();
     let mut currencies = HashSet::new();
     let mut counts = vec![0usize; windows.len()];
+    let mut window_income_ids = HashSet::new();
     for item in &records {
         let account = by_id
             .get(&item.account_id)
             .ok_or_else(|| err500("收入关联账户不存在"))?;
         currencies.insert(account.currency.clone());
+        window_income_ids.insert(item.id);
         let date = zone.date(item.happened_at);
         if let Some(index) = windows
             .iter()
             .position(|(start, end)| date >= *start && date < *end)
         {
             counts[index] += 1;
+        }
+    }
+    for item in &all_bills {
+        if item
+            .aa_of_bill_id
+            .is_some_and(|parent| window_income_ids.contains(&parent))
+        {
+            if let Some(account) = by_id.get(&item.account_id) {
+                currencies.insert(account.currency.clone());
+            }
         }
     }
     let rates = currency::RateTable::load(state, currencies, &config.currency, zone.today()).await;
@@ -281,10 +298,9 @@ async fn infer_income(
             if native < 0 {
                 return Err(err500("收入记录金额不能为负"));
             }
-            let account = by_id
-                .get(&item.account_id)
-                .ok_or_else(|| err500("收入关联账户不存在"))?;
-            let amount = rates.convert(native, &account.currency).map_err(err500)?;
+            let amount = refunds
+                .converted_amount(dek, item, &account_currencies, &config.currency, &rates)
+                .map_err(err500)?;
             totals[index] = totals[index]
                 .checked_add(amount)
                 .ok_or_else(|| err500("月收入合计超出范围"))?;

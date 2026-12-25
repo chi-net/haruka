@@ -778,7 +778,7 @@ async fn partially_refunded_expense_can_be_set_as_aa_and_transfer_time_can_be_ed
     let edit_page = app.get(&format!("/bills/{dinner_id}/edit")).await;
     assert_eq!(edit_page.status(), StatusCode::OK);
     let edit_html = edit_page.text().await.unwrap();
-    assert!(edit_html.contains("部分退款账单仅可修改分类、备注与 AA 关联"));
+    assert!(edit_html.contains("部分退款账单仅可修改分类、备注与抵扣关联"));
 
     let tamper_res = app
         .post(
@@ -820,10 +820,47 @@ async fn partially_refunded_expense_can_be_set_as_aa_and_transfer_time_can_be_ed
         .await,
         dinner_id
     );
-    // 账单页显示 支出(AA、部分退款) 且自付额为 -CNY 40.00
+    // 账单页显示 支出(抵扣、部分退款) 且自付额为 -CNY 40.00
     let bills_html = app.get("/bills").await.text().await.unwrap();
-    assert!(bills_html.contains("支出(AA、部分退款)"), "{bills_html}");
+    assert!(bills_html.contains("支出(抵扣、部分退款)"), "{bills_html}");
     assert!(bills_html.contains("-CNY 40.00"), "{bills_html}");
+
+    // 再挂一笔 65.50 的抵扣收入，使抵扣后净扣费 < 0.00（100 - 20退款 - 40 - 65.50 = -25.50），
+    // 账单列表与详情页均应显示 CNY 0.00 并在悬停元素中展示绿色正数 +CNY 25.50
+    let over_inc_res = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", bank.to_string()),
+                ("kind", "income".into()),
+                ("amount", "65.50".into()),
+                ("category", "工资".into()),
+                ("note", "超额抵扣收入".into()),
+                ("happened_at", "2026-10-16T15:00".into()),
+                ("aa_of_bill_id", dinner_id.to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(over_inc_res.status(), StatusCode::OK);
+    let bills_over_html = app.get("/bills").await.text().await.unwrap();
+    assert!(
+        bills_over_html.contains("title=\"抵扣后净收入 +CNY 25.50\""),
+        "{bills_over_html}"
+    );
+    assert!(
+        bills_over_html.contains("group-hover:opacity-100 text-green-600\">+CNY 25.50</span>"),
+        "{bills_over_html}"
+    );
+    let detail_over_html = app
+        .get(&format!("/bills/{dinner_id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        detail_over_html.contains("抵扣后净收入 <span class=\"text-green-600\">+CNY 25.50</span>"),
+        "{detail_over_html}"
+    );
 
     // 2. 创建一笔带手续费的转账，验证可以修改时间并同步手续费账单时间，未来时间被拒
     let tr_res = app
@@ -1083,4 +1120,303 @@ async fn checkout_assistant_handles_dishes_coupons_manual_totals_and_atomic_bill
         manual_detail.contains("已启用手动指定每人总应付金额"),
         "{manual_detail}"
     );
+}
+
+#[tokio::test]
+async fn bidirectional_offset_income_parent_partial_refund_installment_and_auto_refund_grouping() {
+    let app = TestApp::start().await;
+    let wechat = app.create_account("微信", "payment", "1000").await;
+    let bank = app.create_account("储蓄卡", "bank", "1000").await;
+    // 创建一个带授信额度的信用卡以测试分期消费作为抵扣子账单
+    let card_res = app
+        .post(
+            "/accounts",
+            &[
+                ("name", "招行信用卡".into()),
+                ("account_kind", "credit_card".into()),
+                ("currency", "CNY".into()),
+                ("card_number", String::new()),
+                ("account_username", String::new()),
+                ("credit_limit", "5000".into()),
+                ("billing_day", "10".into()),
+                ("repayment_day", "25".into()),
+                ("note", String::new()),
+                ("transfer_fee_rate", "0".into()),
+            ],
+        )
+        .await;
+    assert_eq!(card_res.status(), StatusCode::SEE_OTHER);
+    let card = app.scalar("SELECT MAX(id) AS value FROM accounts").await;
+
+    // 1. 闲鱼售卖收入 +200.00（设为抵扣母账单）
+    let sale_res = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", wechat.to_string()),
+                ("kind", "income".into()),
+                ("amount", "200.00".into()),
+                ("category", "工资".into()),
+                ("note", "闲鱼卖键盘".into()),
+                ("happened_at", "2026-10-15T10:00".into()),
+                ("is_aa", "true".into()),
+            ],
+        )
+        .await;
+    assert_eq!(sale_res.status(), StatusCode::OK);
+    let sale_id = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+
+    // 2. 普通运费支出 -12.00（跨账户挂钩到闲鱼收入）
+    let shipping_res = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", bank.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "12.00".into()),
+                ("category", "餐饮".into()),
+                ("note", "顺丰运费".into()),
+                ("happened_at", "2026-10-15T11:00".into()),
+                ("aa_of_bill_id", sale_id.to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(shipping_res.status(), StatusCode::OK);
+    let shipping_id = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+
+    // 3. 包装费支出 -30.00，部分退款 +10.00（剩余实付 20.00），编辑挂钩到闲鱼收入
+    let pack_id = app.create_expense(bank, "30.00", "防震包装").await;
+    let pack_refund_res = app
+        .post(
+            &format!("/bills/{pack_id}/refund"),
+            &[
+                ("mode", "partial".into()),
+                ("amount", "10.00".into()),
+                ("happened_at", "2026-10-15T12:30".into()),
+                ("note", "退多余纸箱".into()),
+            ],
+        )
+        .await;
+    assert_eq!(pack_refund_res.status(), StatusCode::OK);
+    let pack_link_res = app
+        .post(
+            &format!("/bills/{pack_id}/edit"),
+            &[
+                ("aa_form_present", "1".into()),
+                ("category", "餐饮".into()),
+                ("note", "防震包装".into()),
+                ("aa_of_bill_id", sale_id.to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(pack_link_res.status(), StatusCode::SEE_OTHER);
+
+    // 4. 分期支出 -40.00（信用卡 3 期），编辑挂钩到闲鱼收入
+    let inst_res = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", card.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "40.00".into()),
+                ("category", "餐饮".into()),
+                ("note", "寄送配件分期".into()),
+                ("happened_at", "2026-10-15T13:00".into()),
+                ("use_installment", "true".into()),
+                ("installment_term", "3".into()),
+                ("installment_method", "equal_payment".into()),
+                ("installment_annual_rate", "0".into()),
+                ("installment_fee", "0".into()),
+                ("installment_first_due_date", "2026-11-25".into()),
+            ],
+        )
+        .await;
+    assert_eq!(inst_res.status(), StatusCode::OK);
+    let inst_id = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+    let inst_link_res = app
+        .post(
+            &format!("/bills/{inst_id}/edit"),
+            &[
+                ("aa_form_present", "1".into()),
+                ("category", "餐饮".into()),
+                ("note", "寄送配件分期".into()),
+                ("aa_of_bill_id", sale_id.to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(inst_link_res.status(), StatusCode::SEE_OTHER);
+
+    // 5. 全额退款支出 -50.00 -> 自动挂钩子母账单显示划线，且不允许用于抵扣！
+    let full_ref_exp_id = app.create_expense(bank, "50.00", "买错退货").await;
+    let full_ref_res = app
+        .post(
+            &format!("/bills/{full_ref_exp_id}/refund"),
+            &[
+                ("mode", "full".into()),
+                ("happened_at", "2026-10-15T14:00".into()),
+                ("note", "全额退回".into()),
+            ],
+        )
+        .await;
+    assert_eq!(full_ref_res.status(), StatusCode::OK);
+    let bad_link_full = app
+        .post(
+            &format!("/bills/{sale_id}/edit"),
+            &[
+                ("aa_form_present", "1".into()),
+                ("account_id", wechat.to_string()),
+                ("kind", "income".into()),
+                ("amount", "200.00".into()),
+                ("category", "工资".into()),
+                ("note", "闲鱼卖键盘".into()),
+                ("happened_at", "2026-10-15T10:00".into()),
+                ("is_aa", "true".into()),
+                ("aa_income_ids", full_ref_exp_id.to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(bad_link_full.status(), StatusCode::BAD_REQUEST);
+
+    // 6. 验证账单列表：
+    // - 闲鱼收入净入账：200 - 12 - (30-10) - 40 = +128.00
+    // - 包装费显示 支出(抵扣、部分退款)，划线 -30.00 -> -20.00
+    // - 分期显示 支出(分期、抵扣)
+    // - 全额退款自动划线 -50.00 -> CNY 0.00 且有子账单(1) / 母账单
+    let bills_html = app.get("/bills").await.text().await.unwrap();
+    assert!(
+        bills_html.contains("<span>收入(抵扣)</span>"),
+        "{bills_html}"
+    );
+    assert!(
+        bills_html.contains(
+            "line-through\">+CNY 200.00</span><span class=\"text-green-600\">+CNY 128.00</span>"
+        ),
+        "{bills_html}"
+    );
+    assert!(bills_html.contains("支出(抵扣、部分退款)"), "{bills_html}");
+    assert!(
+        bills_html.contains(
+            "line-through\">-CNY 30.00</span><span class=\"text-red-600\">-CNY 20.00</span>"
+        ),
+        "{bills_html}"
+    );
+    assert!(bills_html.contains("支出(分期、抵扣)"), "{bills_html}");
+    assert!(
+        bills_html.contains(
+            "line-through\">-CNY 50.00</span><span class=\"text-red-600\">CNY 0.00</span>"
+        ),
+        "{bills_html}"
+    );
+
+    // 同组查看闲鱼收入组应包含闲鱼收入、顺丰运费、防震包装、退多余纸箱（二级退款）、分期配件
+    let group_html = app
+        .get(&format!("/bills?aa_group={sale_id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(group_html.contains("闲鱼卖键盘"), "{group_html}");
+    assert!(group_html.contains("顺丰运费"), "{group_html}");
+    assert!(group_html.contains("防震包装"), "{group_html}");
+    assert!(group_html.contains("退多余纸箱"), "{group_html}");
+    assert!(group_html.contains("寄送配件分期"), "{group_html}");
+    assert!(!group_html.contains("买错退货"), "{group_html}");
+
+    // 统计页：总收入 +CNY 128.00，总支出 -CNY 0.00；微信详情页累计收入 +CNY 128.00；账户真实余额不受抵扣影响
+    let stats_html = app
+        .get("/statistics?start_date=2026-10-01&end_date=2026-10-31")
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(stats_html.contains("+CNY 128.00"), "{stats_html}");
+    assert!(stats_html.contains("-CNY 0.00"), "{stats_html}");
+    let wechat_html = app
+        .get(&format!("/accounts/{wechat}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(wechat_html.contains("+CNY 128.00"), "{wechat_html}");
+    assert_eq!(app.balance(wechat).await, "CNY 1200.00");
+    assert_eq!(app.balance(bank).await, "CNY 968.00"); // 1000 - 12 - 30 + 10 - 50 + 50
+    assert_eq!(app.balance(card).await, "CNY -40.00");
+
+    // 7. 把已挂钩的部分退款包装费继续全额退完（再退 20.00）-> 自动解除抵扣挂钩，闲鱼净收入回升到 +148.00
+    let pack_full_res = app
+        .post(
+            &format!("/bills/{pack_id}/refund"),
+            &[
+                ("mode", "full".into()),
+                ("happened_at", "2026-10-15T15:00".into()),
+                ("note", "包装费全退".into()),
+            ],
+        )
+        .await;
+    assert_eq!(pack_full_res.status(), StatusCode::OK);
+    assert_eq!(
+        app.scalar(&format!(
+            "SELECT COALESCE(aa_of_bill_id, 0) AS value FROM bills WHERE id = {pack_id}"
+        ))
+        .await,
+        0
+    );
+    let bills_after_full = app.get("/bills").await.text().await.unwrap();
+    assert!(
+        bills_after_full.contains("+CNY 148.00"),
+        "{bills_after_full}"
+    );
+
+    // 8. 收入反向超额抵扣：小单收入 +10.00 挂钩运费 -15.00 -> 默认 CNY 0.00，悬停显示红色 -CNY 5.00
+    let tiny_sale_res = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", wechat.to_string()),
+                ("kind", "income".into()),
+                ("amount", "10.00".into()),
+                ("category", "工资".into()),
+                ("note", "赔本小单".into()),
+                ("happened_at", "2026-10-16T10:00".into()),
+                ("is_aa", "true".into()),
+            ],
+        )
+        .await;
+    assert_eq!(tiny_sale_res.status(), StatusCode::OK);
+    let tiny_sale_id = app.scalar("SELECT MAX(id) AS value FROM bills").await;
+    let loss_ship_res = app
+        .post(
+            "/bills",
+            &[
+                ("account_id", bank.to_string()),
+                ("kind", "expense".into()),
+                ("amount", "15.00".into()),
+                ("category", "餐饮".into()),
+                ("note", "退货运费".into()),
+                ("happened_at", "2026-10-16T11:00".into()),
+                ("aa_of_bill_id", tiny_sale_id.to_string()),
+            ],
+        )
+        .await;
+    assert_eq!(loss_ship_res.status(), StatusCode::OK);
+    let over_bills_html = app.get("/bills").await.text().await.unwrap();
+    assert!(
+        over_bills_html.contains("title=\"抵扣后净支出 -CNY 5.00\""),
+        "{over_bills_html}"
+    );
+    assert!(
+        over_bills_html.contains("group-hover:opacity-100 text-red-600\">-CNY 5.00</span>"),
+        "{over_bills_html}"
+    );
+    let tiny_detail_html = app
+        .get(&format!("/bills/{tiny_sale_id}"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        tiny_detail_html.contains("抵扣后净支出 <span class=\"text-red-600\">-CNY 5.00</span>"),
+        "{tiny_detail_html}"
+    );
+    let _ = shipping_id;
 }

@@ -43,8 +43,16 @@
       </div>
       <div class="text-right font-mono">
         {% if !aa_net_amount.is_empty() %}
-        <div class="text-2xl font-bold {{ money_class }}">{{ aa_net_amount }}</div>
-        <div class="text-xs text-gray-400">原支出 <span class="line-through">{{ amount }}</span> · AA 抵消后自付</div>
+          {% if !aa_surplus_amount.is_empty() %}
+          <div class="group inline-grid justify-items-end cursor-default text-2xl font-bold" title="{{ aa_surplus_label }} {{ aa_surplus_amount }}">
+            <span class="col-start-1 row-start-1 underline decoration-dotted underline-offset-4 transition-opacity group-hover:opacity-0 {{ money_class }}">{{ aa_net_amount }}</span>
+            <span class="col-start-1 row-start-1 opacity-0 transition-opacity group-hover:opacity-100 {{ aa_surplus_class }}">{{ aa_surplus_amount }}</span>
+          </div>
+          <div class="text-xs text-gray-400">原金额 <span class="line-through">{{ amount }}</span> · {{ aa_surplus_label }} <span class="{{ aa_surplus_class }}">{{ aa_surplus_amount }}</span></div>
+          {% else %}
+          <div class="text-2xl font-bold {{ money_class }}">{{ aa_net_amount }}</div>
+          <div class="text-xs text-gray-400">原金额 <span class="line-through">{{ amount }}</span> · {{ aa_net_label }}</div>
+          {% endif %}
         {% else %}
         <div class="text-2xl font-bold {{ money_class }}">{{ amount }}</div>
         {% endif %}
@@ -99,7 +107,7 @@
   {% when Some with (parent) %}
   <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-2">
     <div class="flex items-center justify-between gap-2">
-      <h2 class="text-sm font-semibold">挂钩 AA 母账单</h2>
+      <h2 class="text-sm font-semibold">挂钩抵扣母账单</h2>
       {% if !aa_group_url.is_empty() %}
       <a href="{{ aa_group_url }}" class="text-xs text-blue-600 hover:underline">查看同组账单 →</a>
       {% endif %}
@@ -118,7 +126,7 @@
   {% if !aa_children.is_empty() %}
   <section class="bg-white rounded-lg border border-gray-200 p-4 space-y-2.5">
     <div class="flex items-center justify-between gap-2">
-      <h2 class="text-sm font-semibold">关联 AA 收款（{{ aa_children.len() }} 笔）</h2>
+      <h2 class="text-sm font-semibold">关联抵扣子账单（{{ aa_children.len() }} 笔）</h2>
       {% if !aa_group_url.is_empty() %}
       <a href="{{ aa_group_url }}" class="text-xs text-blue-600 hover:underline">在账单列表查看同组 →</a>
       {% endif %}

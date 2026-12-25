@@ -154,8 +154,9 @@ pub(crate) fn statuses<'a>(
     let refunds = crate::handlers::refunds::RefundTotals::new(dek, bills.iter().copied());
     for bill in bills {
         if bill.kind != "expense"
+            || bill.aa_of_bill_id.is_some()
             || refunds.status(dek, bill) == "已退款"
-            || (refunds.has_aa_incomes(bill.id) && refunds.amount(dek, bill) == 0)
+            || (refunds.has_offset_children(bill.id) && refunds.amount(dek, bill) == 0)
         {
             continue;
         }
