@@ -1129,7 +1129,14 @@ async fn ledger_rows(
             || investment_fee_bill_ids.contains(&bill.id)
             || installment_fee_bill_ids.contains(&bill.id);
         let (aa_net_amount, aa_surplus_amount, aa_surplus_class, aa_surplus_label) =
-            if refunds.has_any_offsets(bill.id) {
+            if bill.aa_of_bill_id.is_some() || bill.refund_of_bill_id.is_some() {
+                (
+                    currency::format(0, bill_currency),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                )
+            } else if refunds.has_any_offsets(bill.id) {
                 let (signed_net, net_currency) = if let Some(same_net) = refunds
                     .same_currency_signed_net(dek, &bill, &account_currencies, &default_currency)
                 {
@@ -2796,36 +2803,47 @@ pub async fn detail(
         String::new()
     };
 
-    let (aa_net_amount, aa_surplus_amount, aa_surplus_class, aa_surplus_label) = if refunds
-        .has_any_offsets(b.id)
-    {
-        let signed_net = if let Some(same_net) =
-            refunds.same_currency_signed_net(&dek, &b, &account_currencies, &bill_currency)
-        {
-            same_net
-        } else {
-            let mut needed = HashSet::new();
-            needed.insert(bill_currency.clone());
-            for child in &aa_children_models {
-                if let Some(code) = account_currencies.get(&child.account_id) {
-                    needed.insert(code.clone());
-                }
-            }
-            if let Ok(rates) =
-                currency::RateTable::load(&state, needed, &bill_currency, time_zone.today()).await
+    let (aa_net_amount, aa_surplus_amount, aa_surplus_class, aa_surplus_label) =
+        if b.aa_of_bill_id.is_some() || b.refund_of_bill_id.is_some() {
+            (
+                currency::format(0, &bill_currency),
+                String::new(),
+                String::new(),
+                String::new(),
+            )
+        } else if refunds.has_any_offsets(b.id) {
+            let signed_net = if let Some(same_net) =
+                refunds.same_currency_signed_net(&dek, &b, &account_currencies, &bill_currency)
             {
-                refunds
-                    .converted_signed_net(&dek, &b, &account_currencies, &bill_currency, &rates)
-                    .unwrap_or_else(|_| refunds.amount(&dek, &b))
+                same_net
             } else {
-                refunds.amount(&dek, &b)
-            }
+                let mut needed = HashSet::new();
+                needed.insert(bill_currency.clone());
+                for child in &aa_children_models {
+                    if let Some(code) = account_currencies.get(&child.account_id) {
+                        needed.insert(code.clone());
+                    }
+                }
+                if let Ok(rates) =
+                    currency::RateTable::load(&state, needed, &bill_currency, time_zone.today())
+                        .await
+                {
+                    refunds
+                        .converted_signed_net(&dek, &b, &account_currencies, &bill_currency, &rates)
+                        .unwrap_or_else(|_| refunds.amount(&dek, &b))
+                } else {
+                    refunds.amount(&dek, &b)
+                }
+            };
+            format_offset_display(incoming, signed_net, &bill_currency)
+        } else {
+            (String::new(), String::new(), String::new(), String::new())
         };
-        format_offset_display(incoming, signed_net, &bill_currency)
-    } else {
-        (String::new(), String::new(), String::new(), String::new())
-    };
-    let aa_net_label = if incoming {
+    let aa_net_label = if b.refund_of_bill_id.is_some() {
+        "已抵扣至原支出"
+    } else if b.aa_of_bill_id.is_some() {
+        "已抵扣至母账单"
+    } else if incoming {
         "抵扣后净入账"
     } else if !aa_children_models.is_empty() {
         "抵扣后自付"

@@ -1293,10 +1293,16 @@ async fn bidirectional_offset_income_parent_partial_refund_installment_and_auto_
         ),
         "{bills_html}"
     );
+    assert!(
+        bills_html.contains(
+            "line-through\">-CNY 12.00</span><span class=\"text-red-600\">CNY 0.00</span>"
+        ),
+        "{bills_html}"
+    );
     assert!(bills_html.contains("支出(抵扣、部分退款)"), "{bills_html}");
     assert!(
         bills_html.contains(
-            "line-through\">-CNY 30.00</span><span class=\"text-red-600\">-CNY 20.00</span>"
+            "line-through\">-CNY 30.00</span><span class=\"text-red-600\">CNY 0.00</span>"
         ),
         "{bills_html}"
     );
@@ -1304,6 +1310,12 @@ async fn bidirectional_offset_income_parent_partial_refund_installment_and_auto_
     assert!(
         bills_html.contains(
             "line-through\">-CNY 50.00</span><span class=\"text-red-600\">CNY 0.00</span>"
+        ),
+        "{bills_html}"
+    );
+    assert!(
+        bills_html.contains(
+            "line-through\">+CNY 50.00</span><span class=\"text-green-600\">CNY 0.00</span>"
         ),
         "{bills_html}"
     );
