@@ -323,7 +323,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-4 py-3">
         <div class="flex flex-wrap items-center gap-2">
           <h3 class="text-sm font-semibold text-gray-900">地铁选站</h3>
-          <select id="metro-city-select" aria-label="选择城市" class="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-800"></select>
+          <select id="metro-city-select" aria-label="选择城市" class="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"></select>
           <button id="metro-refresh-btn" type="button" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">刷新</button>
           <button id="metro-upload-btn" type="button" class="rounded-md border border-gray-200 bg-white px-2.5 py-1 text-xs text-gray-700 hover:bg-gray-50">上传 JSON</button>
           <input id="metro-upload-file" type="file" accept=".json,application/json" class="hidden">
@@ -339,11 +339,15 @@
         <div id="metro-search-results" hidden class="hidden max-h-24 flex-wrap gap-1.5 overflow-y-auto pt-0.5"></div>
         <p id="metro-status" class="break-words text-xs text-gray-500" aria-live="polite"></p>
       </div>
-      <div class="relative flex-1 overflow-hidden bg-slate-50" style="min-height: 420px; height: 55vh;">
-        <div class="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-lg border border-gray-200 bg-white/95 p-1 shadow-sm">
+      <div class="relative flex-1 overflow-hidden bg-gray-50" style="min-height: 440px; height: 58vh;">
+        <div class="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-lg border border-gray-200 bg-white p-1 shadow-sm">
           <button id="metro-zoom-out" type="button" title="缩小" class="rounded px-2 py-0.5 text-xs font-medium text-gray-700 hover:bg-gray-100">−</button>
-          <button id="metro-zoom-reset" type="button" title="重置视图" class="rounded px-2 py-0.5 text-xs text-gray-600 hover:bg-gray-100">重置</button>
+          <span id="metro-zoom-label" class="min-w-[3.2rem] text-center font-mono text-[11px] text-gray-500">100%</span>
           <button id="metro-zoom-in" type="button" title="放大" class="rounded px-2 py-0.5 text-xs font-medium text-gray-700 hover:bg-gray-100">+</button>
+          <button id="metro-zoom-reset" type="button" title="重置视图" class="ml-0.5 border-l border-gray-200 pl-2 pr-1.5 py-0.5 text-xs text-gray-600 hover:bg-gray-100">重置</button>
+        </div>
+        <div class="pointer-events-none absolute bottom-2.5 left-3 z-10 rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-500 shadow-sm">
+          滚轮或双击放大查看密集站点 · 拖拽平移
         </div>
         <svg id="metro-svg" class="h-full w-full cursor-grab select-none touch-none active:cursor-grabbing" role="img" aria-label="地铁线路图"></svg>
       </div>
@@ -864,14 +868,25 @@
   const zoomInBtn = document.getElementById('metro-zoom-in');
   const zoomOutBtn = document.getElementById('metro-zoom-out');
   const zoomResetBtn = document.getElementById('metro-zoom-reset');
+  const zoomLabel = document.getElementById('metro-zoom-label');
   if (!root || !dialog || !openBtn || !citySelect || !svg) return;
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
+  const FONT_FAMILY = 'system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
   const STORAGE_KEY = 'haruka_metro_city';
   const SOURCE_LABEL = { amap: '高德源', community: '开源社区源', upload: '本地上传' };
+  const darkMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  const getTheme = () => darkMedia?.matches
+    ? { dotFill: '#0b1120', transferStroke: '#e2e8f0', textFill: '#f1f5f9', halo: '#0b1120', selectedStroke: '#60a5fa', hoverBg: '#1e293b', hoverBorder: '#475569' }
+    : { dotFill: '#ffffff', transferStroke: '#1e293b', textFill: '#111827', halo: '#f9fafb', selectedStroke: '#2563eb', hoverBg: '#ffffff', hoverBorder: '#cbd5e1' };
+
   let citiesLoaded = false;
   let currentMap = null;
   let uniqueStations = [];
+  let lineEls = [];
+  let stationItems = [];
+  let hoverLayer = null;
+  let hoveredStation = null;
   let startStation = '';
   let baseBox = { x: 0, y: 0, w: 1000, h: 700 };
   let viewBox = { x: 0, y: 0, w: 1000, h: 700 };
@@ -879,8 +894,167 @@
   let moved = false;
   let dragStart = { x: 0, y: 0, vx: 0, vy: 0 };
 
-  const applyViewBox = () => {
+  const getPxScale = () => {
+    const rect = svg.getBoundingClientRect();
+    const w = rect.width || 800;
+    const h = rect.height || 480;
+    return Math.max(viewBox.w / w, viewBox.h / h);
+  };
+  const estimateTextWidthPx = (text, fontPx) => {
+    let units = 0;
+    for (const ch of text) {
+      units += ch.charCodeAt(0) > 0x2e80 ? 1.02 : 0.6;
+    }
+    return units * fontPx + 4;
+  };
+  const rectsOverlap = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+
+  const renderHoverBadge = () => {
+    if (!hoverLayer) return;
+    hoverLayer.replaceChildren();
+    if (!hoveredStation) return;
+    const px = getPxScale();
+    const theme = getTheme();
+    const st = hoveredStation;
+    const fPx = 12.5;
+    const padX = 7;
+    const padY = 4;
+    const textW = estimateTextWidthPx(st.name, fPx);
+    const boxW = (textW + padX * 2) * px;
+    const boxH = (fPx + padY * 2) * px;
+    const offsetY = (st.currentRPx + 8) * px;
+    const bx = st.x - boxW / 2;
+    const by = st.y - offsetY - boxH;
+    const bg = document.createElementNS(SVG_NS, 'rect');
+    bg.setAttribute('x', String(bx));
+    bg.setAttribute('y', String(by));
+    bg.setAttribute('width', String(boxW));
+    bg.setAttribute('height', String(boxH));
+    bg.setAttribute('rx', String(5 * px));
+    bg.setAttribute('fill', theme.hoverBg);
+    bg.setAttribute('stroke', st.name === startStation ? theme.selectedStroke : theme.hoverBorder);
+    bg.setAttribute('stroke-width', String(1.2 * px));
+    const txt = document.createElementNS(SVG_NS, 'text');
+    txt.setAttribute('x', String(st.x));
+    txt.setAttribute('y', String(by + boxH / 2));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('dominant-baseline', 'central');
+    txt.setAttribute('font-size', String(fPx * px));
+    txt.setAttribute('font-family', FONT_FAMILY);
+    txt.setAttribute('font-weight', '600');
+    txt.setAttribute('fill', theme.textFill);
+    txt.textContent = st.name;
+    hoverLayer.append(bg, txt);
+  };
+
+  const updateVisualScale = () => {
+    const zoom = Math.max(0.5, baseBox.w / Math.max(viewBox.w, 1));
+    if (zoomLabel) zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
+    if (!stationItems.length) return;
+    const px = getPxScale();
+    const theme = getTheme();
+    const zoomLog = Math.max(0, Math.log2(Math.max(1, zoom)));
+    const linePx = Math.min(5.2, 2.5 + zoomLog * 0.72);
+    const baseRPx = Math.min(5.4, 3.0 + zoomLog * 0.62);
+    const fontPx = Math.min(13, 10 + zoomLog * 0.8);
+
+    for (const poly of lineEls) {
+      poly.setAttribute('stroke-width', String(linePx * px));
+    }
+
+    const dotBoxes = [];
+    for (const item of stationItems) {
+      const selected = item.name === startStation;
+      const rPx = selected ? baseRPx * 1.65 : (item.transfer ? baseRPx * 1.32 : baseRPx);
+      item.currentRPx = rPx;
+      const strokePx = selected ? 2.8 : (item.transfer ? Math.max(1.8, linePx * 0.52) : Math.max(1.5, linePx * 0.45));
+      item.circle.setAttribute('r', String(rPx * px));
+      item.circle.setAttribute('fill', theme.dotFill);
+      item.circle.setAttribute('stroke', selected ? theme.selectedStroke : (item.transfer ? theme.transferStroke : item.color));
+      item.circle.setAttribute('stroke-width', String(strokePx * px));
+      item.hit.setAttribute('r', String(Math.max(10, rPx * 2.2) * px));
+      const sx = item.x / px;
+      const sy = item.y / px;
+      item.sx = sx;
+      item.sy = sy;
+      dotBoxes.push({ name: item.name, box: [sx - rPx - 1.5, sy - rPx - 1.5, sx + rPx + 1.5, sy + rPx + 1.5] });
+    }
+
+    const ordered = [...stationItems].sort((a, b) => {
+      const pa = a.name === startStation ? 4 : (a.transfer ? 3 : (a.isTerminal ? 2 : 1));
+      const pb = b.name === startStation ? 4 : (b.transfer ? 3 : (b.isTerminal ? 2 : 1));
+      if (pb !== pa) return pb - pa;
+      return a.order - b.order;
+    });
+
+    const placed = [];
+    const candidateOffsets = (item, wPx, hPx) => {
+      const gap = item.currentRPx + 4.5;
+      const diag = item.currentRPx * 0.8 + 4;
+      const slots = {
+        top: { dx: 0, dy: -gap, anchor: 'middle', baseline: 'text-after-edge', box: [item.sx - wPx / 2, item.sy - gap - hPx, item.sx + wPx / 2, item.sy - gap] },
+        bottom: { dx: 0, dy: gap, anchor: 'middle', baseline: 'text-before-edge', box: [item.sx - wPx / 2, item.sy + gap, item.sx + wPx / 2, item.sy + gap + hPx] },
+        right: { dx: gap, dy: 0, anchor: 'start', baseline: 'central', box: [item.sx + gap, item.sy - hPx / 2, item.sx + gap + wPx, item.sy + hPx / 2] },
+        left: { dx: -gap, dy: 0, anchor: 'end', baseline: 'central', box: [item.sx - gap - wPx, item.sy - hPx / 2, item.sx - gap, item.sy + hPx / 2] },
+        tr: { dx: diag, dy: -diag, anchor: 'start', baseline: 'text-after-edge', box: [item.sx + diag, item.sy - diag - hPx, item.sx + diag + wPx, item.sy - diag] },
+        br: { dx: diag, dy: diag, anchor: 'start', baseline: 'text-before-edge', box: [item.sx + diag, item.sy + diag, item.sx + diag + wPx, item.sy + diag + hPx] },
+        tl: { dx: -diag, dy: -diag, anchor: 'end', baseline: 'text-after-edge', box: [item.sx - diag - wPx, item.sy - diag - hPx, item.sx - diag, item.sy - diag] },
+        bl: { dx: -diag, dy: diag, anchor: 'end', baseline: 'text-before-edge', box: [item.sx - diag - wPx, item.sy + diag, item.sx - diag, item.sy + diag + hPx] }
+      };
+      let order;
+      if (item.orient === 'h') {
+        order = item.stagger === 0
+          ? ['top', 'bottom', 'tr', 'br', 'tl', 'bl', 'right', 'left']
+          : ['bottom', 'top', 'br', 'tr', 'bl', 'tl', 'right', 'left'];
+      } else if (item.orient === 'v') {
+        order = ['right', 'left', 'tr', 'br', 'tl', 'bl', 'top', 'bottom'];
+      } else {
+        order = ['tr', 'br', 'tl', 'bl', 'top', 'bottom', 'right', 'left'];
+      }
+      return order.map(k => slots[k]);
+    };
+
+    for (const item of ordered) {
+      const selected = item.name === startStation;
+      const fPx = selected ? fontPx + 1.2 : (item.transfer ? fontPx + 0.7 : fontPx);
+      const wPx = estimateTextWidthPx(item.name, fPx);
+      const hPx = fPx + 2.5;
+      const candidates = candidateOffsets(item, wPx, hPx);
+
+      let chosen = null;
+      for (const cand of candidates) {
+        const padded = [cand.box[0] - 2, cand.box[1] - 1.5, cand.box[2] + 2, cand.box[3] + 1.5];
+        if (placed.some(b => rectsOverlap(padded, b))) continue;
+        if (dotBoxes.some(d => d.name !== item.name && rectsOverlap(cand.box, d.box))) continue;
+        chosen = cand;
+        break;
+      }
+      if (!chosen && selected) {
+        chosen = candidates[0];
+      }
+      if (chosen) {
+        placed.push([chosen.box[0] - 2, chosen.box[1] - 1.5, chosen.box[2] + 2, chosen.box[3] + 1.5]);
+        const lbl = item.label;
+        lbl.style.display = '';
+        lbl.setAttribute('x', String(item.x + chosen.dx * px));
+        lbl.setAttribute('y', String(item.y + chosen.dy * px));
+        lbl.setAttribute('text-anchor', chosen.anchor);
+        lbl.setAttribute('dominant-baseline', chosen.baseline);
+        lbl.setAttribute('font-size', String(fPx * px));
+        lbl.setAttribute('font-weight', (selected || item.transfer) ? '600' : '500');
+        lbl.setAttribute('fill', selected ? theme.selectedStroke : theme.textFill);
+        lbl.setAttribute('stroke', theme.halo);
+        lbl.setAttribute('stroke-width', String(3.4 * px));
+      } else {
+        item.label.style.display = 'none';
+      }
+    }
+    renderHoverBadge();
+  };
+
+  const applyViewBox = (relayout = true) => {
     svg.setAttribute('viewBox', `${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`);
+    if (relayout) updateVisualScale();
   };
   const setPickedHint = () => {
     if (startStation) {
@@ -892,15 +1066,7 @@
       resetPickBtn.hidden = true;
       resetPickBtn.classList.add('hidden');
     }
-    svg.querySelectorAll('[data-station-node]').forEach(node => {
-      const selected = node.dataset.stationNode === startStation;
-      const circle = node.querySelector('circle');
-      if (circle) {
-        circle.setAttribute('r', selected ? String(Number(circle.dataset.baseR || 4.5) * 1.55) : (circle.dataset.baseR || '4.5'));
-        circle.setAttribute('stroke', selected ? '#2563eb' : (circle.dataset.baseStroke || '#1f2937'));
-        circle.setAttribute('stroke-width', selected ? '3' : (circle.dataset.baseStrokeWidth || '1.5'));
-      }
-    });
+    updateVisualScale();
   };
   const pickStation = name => {
     if (!name) return;
@@ -916,6 +1082,7 @@
     }
     const chosenStart = startStation;
     startStation = '';
+    hoveredStation = null;
     setPickedHint();
     if (root.harukaApplyMetroStations) root.harukaApplyMetroStations(chosenStart, name);
     dialog.close();
@@ -939,7 +1106,7 @@
       for (const st of hits) {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-2.5 py-0.5 text-xs text-gray-800 hover:border-blue-400 hover:bg-blue-50';
+        btn.className = 'inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-2.5 py-0.5 text-xs text-gray-700 hover:border-blue-400 hover:bg-blue-50';
         const dot = document.createElement('span');
         dot.className = 'inline-block h-2 w-2 rounded-full';
         dot.style.backgroundColor = st.color;
@@ -961,46 +1128,79 @@
   const renderMap = payload => {
     currentMap = payload.map;
     startStation = '';
+    hoveredStation = null;
+    lineEls = [];
+    stationItems = [];
     svg.replaceChildren();
     const lines = currentMap?.lines || [];
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     const stationMap = new Map();
+    let seq = 0;
     for (const line of lines) {
-      for (const st of line.stations || []) {
-        if (!Number.isFinite(st.x) || !Number.isFinite(st.y)) continue;
+      const valid = (line.stations || []).filter(st => Number.isFinite(st.x) && Number.isFinite(st.y));
+      for (let i = 0; i < valid.length; i++) {
+        const st = valid[i];
         if (st.x < minX) minX = st.x;
         if (st.y < minY) minY = st.y;
         if (st.x > maxX) maxX = st.x;
         if (st.y > maxY) maxY = st.y;
-        if (st.name) {
-          const existing = stationMap.get(st.name);
-          if (!existing) {
-            stationMap.set(st.name, { name: st.name, x: st.x, y: st.y, color: line.color || '#3b82f6', transfer: !!st.transfer, count: 1 });
-          } else {
-            existing.count += 1;
-            existing.transfer = true;
-          }
+        if (!st.name) continue;
+        let dx = 0, dy = 0;
+        if (i > 0) { dx += Math.abs(st.x - valid[i - 1].x); dy += Math.abs(st.y - valid[i - 1].y); }
+        if (i + 1 < valid.length) { dx += Math.abs(valid[i + 1].x - st.x); dy += Math.abs(valid[i + 1].y - st.y); }
+        const isTerminal = i === 0 || i === valid.length - 1;
+        const existing = stationMap.get(st.name);
+        if (!existing) {
+          stationMap.set(st.name, {
+            name: st.name,
+            x: st.x,
+            y: st.y,
+            color: line.color || '#3b82f6',
+            transfer: !!st.transfer,
+            isTerminal,
+            dx,
+            dy,
+            stagger: i % 2,
+            order: seq++
+          });
+        } else {
+          existing.transfer = true;
+          existing.isTerminal = existing.isTerminal || isTerminal;
+          existing.dx += dx;
+          existing.dy += dy;
         }
       }
     }
-    uniqueStations = Array.from(stationMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
+    const stationsList = Array.from(stationMap.values()).map(st => ({
+      ...st,
+      orient: st.dx > st.dy * 1.25 ? 'h' : (st.dy > st.dx * 1.25 ? 'v' : 'd')
+    }));
+    uniqueStations = [...stationsList].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
     if (!Number.isFinite(minX)) {
       baseBox = { x: 0, y: 0, w: 1000, h: 700 };
       viewBox = { ...baseBox };
-      applyViewBox();
+      applyViewBox(false);
       setPickedHint();
       return;
     }
     const spanX = Math.max(maxX - minX, 100);
     const spanY = Math.max(maxY - minY, 100);
-    const pad = Math.max(spanX, spanY) * 0.06;
-    baseBox = { x: minX - pad, y: minY - pad, w: spanX + pad * 2, h: spanY + pad * 2 };
+    const pad = Math.max(spanX, spanY) * 0.08;
+    let bw = spanX + pad * 2;
+    let bh = spanY + pad * 2;
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const aspect = rect.width / rect.height;
+      if (bw / bh < aspect) {
+        bw = bh * aspect;
+      } else {
+        bh = bw / aspect;
+      }
+    }
+    baseBox = { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh };
     viewBox = { ...baseBox };
-    applyViewBox();
-    const scaleUnit = Math.max(baseBox.w, baseBox.h) / 1000;
-    const strokeW = Math.max(1.8, 3.2 * scaleUnit);
-    const nodeR = Math.max(2.6, 4.2 * scaleUnit);
-    const fontSize = Math.max(6.5, 9.5 * scaleUnit);
 
     const linesGroup = document.createElementNS(SVG_NS, 'g');
     for (const line of lines) {
@@ -1013,53 +1213,64 @@
       poly.setAttribute('points', pts);
       poly.setAttribute('fill', 'none');
       poly.setAttribute('stroke', line.color || '#3b82f6');
-      poly.setAttribute('stroke-width', String(strokeW));
       poly.setAttribute('stroke-linecap', 'round');
       poly.setAttribute('stroke-linejoin', 'round');
-      poly.setAttribute('opacity', '0.9');
+      poly.setAttribute('opacity', '0.92');
       const title = document.createElementNS(SVG_NS, 'title');
       title.textContent = line.name || '';
       poly.append(title);
       linesGroup.append(poly);
+      lineEls.push(poly);
     }
-    svg.append(linesGroup);
 
-    const stationsGroup = document.createElementNS(SVG_NS, 'g');
-    for (const st of uniqueStations) {
-      const g = document.createElementNS(SVG_NS, 'g');
-      g.dataset.stationNode = st.name;
-      g.style.cursor = 'pointer';
+    const dotsGroup = document.createElementNS(SVG_NS, 'g');
+    const labelsGroup = document.createElementNS(SVG_NS, 'g');
+    hoverLayer = document.createElementNS(SVG_NS, 'g');
+    hoverLayer.style.pointerEvents = 'none';
+
+    for (const st of stationsList) {
+      const dotWrap = document.createElementNS(SVG_NS, 'g');
+      dotWrap.dataset.stationNode = st.name;
+      dotWrap.style.cursor = 'pointer';
+      const hit = document.createElementNS(SVG_NS, 'circle');
+      hit.setAttribute('cx', String(st.x));
+      hit.setAttribute('cy', String(st.y));
+      hit.setAttribute('fill', 'transparent');
       const circle = document.createElementNS(SVG_NS, 'circle');
-      const r = st.transfer ? nodeR * 1.25 : nodeR;
-      const stroke = st.transfer ? '#1e293b' : st.color;
-      const sw = st.transfer ? String(strokeW * 0.65) : String(strokeW * 0.55);
       circle.setAttribute('cx', String(st.x));
       circle.setAttribute('cy', String(st.y));
-      circle.setAttribute('r', String(r));
-      circle.setAttribute('fill', '#ffffff');
-      circle.setAttribute('stroke', stroke);
-      circle.setAttribute('stroke-width', sw);
-      circle.dataset.baseR = String(r);
-      circle.dataset.baseStroke = stroke;
-      circle.dataset.baseStrokeWidth = sw;
+      dotWrap.append(hit, circle);
+
       const label = document.createElementNS(SVG_NS, 'text');
-      label.setAttribute('x', String(st.x + r * 1.35));
-      label.setAttribute('y', String(st.y + fontSize * 0.35));
-      label.setAttribute('font-size', String(fontSize));
-      label.setAttribute('fill', '#1f2937');
+      label.setAttribute('font-family', FONT_FAMILY);
       label.setAttribute('paint-order', 'stroke');
-      label.setAttribute('stroke', '#ffffff');
-      label.setAttribute('stroke-width', String(fontSize * 0.3));
+      label.setAttribute('stroke-linejoin', 'round');
+      label.setAttribute('stroke-linecap', 'round');
+      label.style.cursor = 'pointer';
       label.textContent = st.name;
-      g.append(circle, label);
-      g.addEventListener('click', event => {
+
+      const item = { ...st, hit, circle, label, currentRPx: 4, sx: 0, sy: 0 };
+      const onClick = event => {
         if (moved) return;
         event.stopPropagation();
         pickStation(st.name);
-      });
-      stationsGroup.append(g);
+      };
+      const onEnter = () => { hoveredStation = item; renderHoverBadge(); };
+      const onLeave = () => { if (hoveredStation === item) { hoveredStation = null; renderHoverBadge(); } };
+      dotWrap.addEventListener('click', onClick);
+      dotWrap.addEventListener('pointerenter', onEnter);
+      dotWrap.addEventListener('pointerleave', onLeave);
+      label.addEventListener('click', onClick);
+      label.addEventListener('pointerenter', onEnter);
+      label.addEventListener('pointerleave', onLeave);
+
+      dotsGroup.append(dotWrap);
+      labelsGroup.append(label);
+      stationItems.push(item);
     }
-    svg.append(stationsGroup);
+
+    svg.append(linesGroup, dotsGroup, labelsGroup, hoverLayer);
+    applyViewBox(true);
     setPickedHint();
     renderSearchResults();
   };
@@ -1092,6 +1303,8 @@
     } catch (error) {
       svg.replaceChildren();
       uniqueStations = [];
+      stationItems = [];
+      lineEls = [];
       statusEl.className = 'break-words text-xs text-red-600';
       statusEl.textContent = error.message;
     }
@@ -1118,19 +1331,32 @@
     if (target) citySelect.value = target;
     citiesLoaded = true;
   };
-  const zoomBy = factor => {
-    const cx = viewBox.x + viewBox.w / 2;
-    const cy = viewBox.y + viewBox.h / 2;
-    const nw = Math.min(baseBox.w * 1.5, Math.max(baseBox.w / 8, viewBox.w * factor));
-    const nh = Math.min(baseBox.h * 1.5, Math.max(baseBox.h / 8, viewBox.h * factor));
-    viewBox = { x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh };
-    applyViewBox();
+  const zoomAt = (factor, normX = 0.5, normY = 0.5) => {
+    const minW = baseBox.w / 18;
+    const maxW = baseBox.w * 1.4;
+    const nw = Math.min(maxW, Math.max(minW, viewBox.w * factor));
+    const ratio = nw / viewBox.w;
+    const nh = viewBox.h * ratio;
+    const anchorX = viewBox.x + viewBox.w * normX;
+    const anchorY = viewBox.y + viewBox.h * normY;
+    viewBox = { x: anchorX - nw * normX, y: anchorY - nh * normY, w: nw, h: nh };
+    applyViewBox(true);
   };
   svg.addEventListener('wheel', event => {
     event.preventDefault();
-    const factor = event.deltaY > 0 ? 1.18 : 0.85;
-    zoomBy(factor);
+    const rect = svg.getBoundingClientRect();
+    const nx = rect.width ? (event.clientX - rect.left) / rect.width : 0.5;
+    const ny = rect.height ? (event.clientY - rect.top) / rect.height : 0.5;
+    const factor = event.deltaY > 0 ? 1.18 : 0.84;
+    zoomAt(factor, nx, ny);
   }, { passive: false });
+  svg.addEventListener('dblclick', event => {
+    if (event.target.closest('[data-station-node], text')) return;
+    const rect = svg.getBoundingClientRect();
+    const nx = rect.width ? (event.clientX - rect.left) / rect.width : 0.5;
+    const ny = rect.height ? (event.clientY - rect.top) / rect.height : 0.5;
+    zoomAt(0.55, nx, ny);
+  });
   svg.addEventListener('pointerdown', event => {
     if (event.button !== 0) return;
     dragging = true;
@@ -1147,16 +1373,25 @@
     if (!rect.width || !rect.height) return;
     viewBox.x = dragStart.vx - (dx / rect.width) * viewBox.w;
     viewBox.y = dragStart.vy - (dy / rect.height) * viewBox.h;
-    applyViewBox();
+    applyViewBox(false);
   });
   const stopDrag = () => { dragging = false; setTimeout(() => { moved = false; }, 0); };
   svg.addEventListener('pointerup', stopDrag);
   svg.addEventListener('pointerleave', stopDrag);
   svg.addEventListener('pointercancel', stopDrag);
 
-  zoomInBtn?.addEventListener('click', () => zoomBy(0.75));
-  zoomOutBtn?.addEventListener('click', () => zoomBy(1.33));
-  zoomResetBtn?.addEventListener('click', () => { viewBox = { ...baseBox }; applyViewBox(); });
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => {
+      if (dialog.open && stationItems.length) updateVisualScale();
+    }).observe(svg);
+  }
+  darkMedia?.addEventListener?.('change', () => {
+    if (stationItems.length) updateVisualScale();
+  });
+
+  zoomInBtn?.addEventListener('click', () => zoomAt(0.7));
+  zoomOutBtn?.addEventListener('click', () => zoomAt(1.4));
+  zoomResetBtn?.addEventListener('click', () => { viewBox = { ...baseBox }; applyViewBox(true); });
   resetPickBtn?.addEventListener('click', () => { startStation = ''; setPickedHint(); });
   searchInput?.addEventListener('input', renderSearchResults);
   citySelect.addEventListener('change', () => loadMap(citySelect.value, false));
