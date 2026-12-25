@@ -337,6 +337,7 @@
           <button id="metro-reset-pick" type="button" hidden class="hidden rounded border border-gray-200 bg-white px-2 py-1 text-xs text-gray-600 hover:bg-gray-100">重选起点</button>
         </div>
         <div id="metro-search-results" hidden class="hidden max-h-24 flex-wrap gap-1.5 overflow-y-auto pt-0.5"></div>
+        <div id="metro-line-bar" hidden class="hidden max-h-20 flex-wrap items-center gap-1.5 overflow-y-auto pt-0.5" role="group" aria-label="线路图例与筛选"></div>
         <p id="metro-status" class="break-words text-xs text-gray-500" aria-live="polite"></p>
       </div>
       <div class="relative overflow-hidden bg-gray-50" style="height: min(64vh, 640px); min-height: 460px;">
@@ -861,6 +862,7 @@
   const uploadFile = document.getElementById('metro-upload-file');
   const searchInput = document.getElementById('metro-search');
   const searchResults = document.getElementById('metro-search-results');
+  const lineBar = document.getElementById('metro-line-bar');
   const pickedHint = document.getElementById('metro-picked-hint');
   const resetPickBtn = document.getElementById('metro-reset-pick');
   const statusEl = document.getElementById('metro-status');
@@ -883,10 +885,14 @@
   let citiesLoaded = false;
   let currentMap = null;
   let uniqueStations = [];
+  let lineSpecs = [];
   let lineEls = [];
+  let linesGroupEl = null;
+  let dotsGroupEl = null;
   let stationItems = [];
   let hoverLayer = null;
   let hoveredStation = null;
+  let activeLine = '';
   let startStation = '';
   let rawBounds = null;
   let baseBox = { x: 0, y: 0, w: 1000, h: 700 };
@@ -895,12 +901,12 @@
   let moved = false;
   let dragStart = { x: 0, y: 0, vx: 0, vy: 0 };
 
-  const computeBaseBox = () => {
-    if (!rawBounds) return { x: 0, y: 0, w: 1000, h: 700 };
-    const { minX, minY, maxX, maxY } = rawBounds;
+  const computeFitBox = (bounds, padRatio = 0.045) => {
+    if (!bounds) return { x: 0, y: 0, w: 1000, h: 700 };
+    const { minX, minY, maxX, maxY } = bounds;
     const spanX = Math.max(maxX - minX, 100);
     const spanY = Math.max(maxY - minY, 100);
-    const pad = Math.max(spanX, spanY) * 0.045;
+    const pad = Math.max(spanX, spanY) * padRatio;
     let bw = spanX + pad * 2;
     let bh = spanY + pad * 2;
     const cx = (minX + maxX) / 2;
@@ -915,6 +921,14 @@
       }
     }
     return { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh };
+  };
+  const computeBaseBox = () => computeFitBox(rawBounds, 0.045);
+  const currentTargetBounds = () => {
+    if (activeLine) {
+      const spec = lineSpecs.find(l => l.name === activeLine);
+      if (spec) return { bounds: spec.bounds, pad: 0.1 };
+    }
+    return { bounds: rawBounds, pad: 0.045 };
   };
 
   const getPxScale = () => {
@@ -939,10 +953,12 @@
     const px = getPxScale();
     const theme = getTheme();
     const st = hoveredStation;
-    const fPx = 12.5;
-    const padX = 7;
-    const padY = 4;
-    const textW = estimateTextWidthPx(st.name, fPx);
+    const lineMeta = (st.lineList || []).map(l => l.name).filter(Boolean).join(' / ');
+    const displayText = lineMeta ? `${st.name} · ${lineMeta}` : st.name;
+    const fPx = 12;
+    const padX = 8;
+    const padY = 4.5;
+    const textW = estimateTextWidthPx(displayText, fPx);
     const boxW = (textW + padX * 2) * px;
     const boxH = (fPx + padY * 2) * px;
     const offsetY = (st.currentRPx + 8) * px;
@@ -966,8 +982,63 @@
     txt.setAttribute('font-family', FONT_FAMILY);
     txt.setAttribute('font-weight', '600');
     txt.setAttribute('fill', theme.textFill);
-    txt.textContent = st.name;
+    txt.textContent = displayText;
     hoverLayer.append(bg, txt);
+  };
+
+  const renderLineBar = () => {
+    if (!lineBar) return;
+    lineBar.replaceChildren();
+    if (!lineSpecs.length) {
+      lineBar.hidden = true;
+      lineBar.classList.add('hidden');
+      lineBar.classList.remove('flex');
+      return;
+    }
+    const makeBtn = (label, lineName, color) => {
+      const isSelected = activeLine === lineName;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('aria-pressed', String(isSelected));
+      btn.className = isSelected
+        ? 'inline-flex items-center gap-1.5 rounded-full border border-blue-600 bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700'
+        : 'inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-2.5 py-0.5 text-xs text-gray-700 hover:border-blue-300 hover:bg-gray-50';
+      if (color) {
+        const dot = document.createElement('span');
+        dot.className = 'inline-block h-2.5 w-2.5 shrink-0 rounded-full';
+        dot.style.backgroundColor = color;
+        btn.append(dot);
+      }
+      btn.append(label);
+      btn.addEventListener('click', () => {
+        activeLine = activeLine === lineName ? '' : lineName;
+        renderLineBar();
+        if (linesGroupEl && activeLine) {
+          for (const entry of lineEls) {
+            if (entry.name === activeLine) linesGroupEl.append(entry.el);
+          }
+        }
+        if (dotsGroupEl && activeLine) {
+          for (const item of stationItems) {
+            if (item.lineNames.has(activeLine) || item.name === startStation) {
+              dotsGroupEl.append(item.dotWrap);
+            }
+          }
+        }
+        const target = currentTargetBounds();
+        viewBox = computeFitBox(target.bounds, target.pad);
+        applyViewBox(true);
+        renderSearchResults();
+      });
+      return btn;
+    };
+    lineBar.append(makeBtn('全部线路', '', ''));
+    for (const spec of lineSpecs) {
+      lineBar.append(makeBtn(spec.name, spec.name, spec.color));
+    }
+    lineBar.hidden = false;
+    lineBar.classList.remove('hidden');
+    lineBar.classList.add('flex');
   };
 
   const updateVisualScale = () => {
@@ -980,27 +1051,41 @@
     const linePx = Math.min(5.2, 2.5 + zoomLog * 0.72);
     const baseRPx = Math.min(5.4, 3.0 + zoomLog * 0.62);
     const fontPx = Math.min(13, 10 + zoomLog * 0.8);
+    const filtering = Boolean(activeLine);
 
-    for (const poly of lineEls) {
-      poly.setAttribute('stroke-width', String(linePx * px));
+    for (const entry of lineEls) {
+      const focused = !filtering || entry.name === activeLine;
+      entry.el.setAttribute('stroke-width', String((focused ? (filtering ? linePx * 1.18 : linePx) : linePx * 0.8) * px));
+      entry.el.setAttribute('opacity', focused ? '0.96' : '0.14');
     }
 
+    const activeSpec = filtering ? lineSpecs.find(l => l.name === activeLine) : null;
     const dotBoxes = [];
     for (const item of stationItems) {
       const selected = item.name === startStation;
+      const focused = !filtering || item.lineNames.has(activeLine) || selected;
+      item.focused = focused;
       const rPx = selected ? baseRPx * 1.65 : (item.transfer ? baseRPx * 1.32 : baseRPx);
       item.currentRPx = rPx;
       const strokePx = selected ? 2.8 : (item.transfer ? Math.max(1.8, linePx * 0.52) : Math.max(1.5, linePx * 0.45));
+      const strokeColor = selected
+        ? theme.selectedStroke
+        : (filtering && activeSpec && item.lineNames.has(activeLine) && !item.transfer
+          ? activeSpec.color
+          : (item.transfer ? theme.transferStroke : item.color));
+      item.dotWrap.setAttribute('opacity', focused ? '1' : '0.16');
       item.circle.setAttribute('r', String(rPx * px));
       item.circle.setAttribute('fill', theme.dotFill);
-      item.circle.setAttribute('stroke', selected ? theme.selectedStroke : (item.transfer ? theme.transferStroke : item.color));
+      item.circle.setAttribute('stroke', strokeColor);
       item.circle.setAttribute('stroke-width', String(strokePx * px));
       item.hit.setAttribute('r', String(Math.max(10, rPx * 2.2) * px));
       const sx = item.x / px;
       const sy = item.y / px;
       item.sx = sx;
       item.sy = sy;
-      dotBoxes.push({ name: item.name, box: [sx - rPx - 1.5, sy - rPx - 1.5, sx + rPx + 1.5, sy + rPx + 1.5] });
+      if (focused) {
+        dotBoxes.push({ name: item.name, box: [sx - rPx - 1.5, sy - rPx - 1.5, sx + rPx + 1.5, sy + rPx + 1.5] });
+      }
     }
 
     const ordered = [...stationItems].sort((a, b) => {
@@ -1038,6 +1123,10 @@
     };
 
     for (const item of ordered) {
+      if (!item.focused) {
+        item.label.style.display = 'none';
+        continue;
+      }
       const selected = item.name === startStation;
       const fPx = selected ? fontPx + 1.2 : (item.transfer ? fontPx + 0.7 : fontPx);
       const wPx = estimateTextWidthPx(item.name, fPx);
@@ -1119,7 +1208,17 @@
       searchResults.classList.remove('flex');
       return;
     }
-    const hits = uniqueStations.filter(s => s.name.toLowerCase().includes(q)).slice(0, 24);
+    const hits = uniqueStations
+      .filter(s => s.name.toLowerCase().includes(q))
+      .sort((a, b) => {
+        if (activeLine) {
+          const ah = a.lineNames?.has(activeLine) ? 1 : 0;
+          const bh = b.lineNames?.has(activeLine) ? 1 : 0;
+          if (bh !== ah) return bh - ah;
+        }
+        return a.name.localeCompare(b.name, 'zh-Hans-CN');
+      })
+      .slice(0, 24);
     if (!hits.length) {
       const empty = document.createElement('span');
       empty.className = 'text-xs text-gray-400';
@@ -1129,11 +1228,16 @@
       for (const st of hits) {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-2.5 py-0.5 text-xs text-gray-700 hover:border-blue-400 hover:bg-blue-50';
-        const dot = document.createElement('span');
-        dot.className = 'inline-block h-2 w-2 rounded-full';
-        dot.style.backgroundColor = st.color;
-        btn.append(dot, st.name);
+        btn.className = 'inline-flex items-center gap-1 rounded-full border border-gray-200 bg-white px-2.5 py-0.5 text-xs text-gray-700 hover:border-blue-400 hover:bg-blue-50';
+        const lineList = st.lineList && st.lineList.length ? st.lineList : [{ name: '', color: st.color }];
+        btn.title = lineList.map(l => l.name).filter(Boolean).join(' / ');
+        for (const ln of lineList.slice(0, 4)) {
+          const dot = document.createElement('span');
+          dot.className = 'inline-block h-2 w-2 rounded-full';
+          dot.style.backgroundColor = ln.color;
+          btn.append(dot);
+        }
+        btn.append(st.name);
         btn.addEventListener('click', () => {
           pickStation(st.name);
           if (searchInput) {
@@ -1150,16 +1254,22 @@
   };
   const renderMap = payload => {
     currentMap = payload.map;
+    activeLine = '';
     startStation = '';
     hoveredStation = null;
+    lineSpecs = [];
     lineEls = [];
     stationItems = [];
     svg.replaceChildren();
     const lines = currentMap?.lines || [];
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     const stationMap = new Map();
+    const lineSpecMap = new Map();
     let seq = 0;
-    for (const line of lines) {
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      const lineName = (line.name || `线路 ${li + 1}`).trim();
+      const lineColor = line.color || '#3b82f6';
       const valid = (line.stations || []).filter(st => Number.isFinite(st.x) && Number.isFinite(st.y));
       for (let i = 0; i < valid.length; i++) {
         const st = valid[i];
@@ -1167,6 +1277,16 @@
         if (st.y < minY) minY = st.y;
         if (st.x > maxX) maxX = st.x;
         if (st.y > maxY) maxY = st.y;
+        let spec = lineSpecMap.get(lineName);
+        if (!spec) {
+          spec = { name: lineName, color: lineColor, bounds: { minX: st.x, minY: st.y, maxX: st.x, maxY: st.y } };
+          lineSpecMap.set(lineName, spec);
+        } else {
+          if (st.x < spec.bounds.minX) spec.bounds.minX = st.x;
+          if (st.y < spec.bounds.minY) spec.bounds.minY = st.y;
+          if (st.x > spec.bounds.maxX) spec.bounds.maxX = st.x;
+          if (st.y > spec.bounds.maxY) spec.bounds.maxY = st.y;
+        }
         if (!st.name) continue;
         let dx = 0, dy = 0;
         if (i > 0) { dx += Math.abs(st.x - valid[i - 1].x); dy += Math.abs(st.y - valid[i - 1].y); }
@@ -1178,7 +1298,9 @@
             name: st.name,
             x: st.x,
             y: st.y,
-            color: line.color || '#3b82f6',
+            color: lineColor,
+            lineNames: new Set([lineName]),
+            lineList: [{ name: lineName, color: lineColor }],
             transfer: !!st.transfer,
             isTerminal,
             dx,
@@ -1191,9 +1313,14 @@
           existing.isTerminal = existing.isTerminal || isTerminal;
           existing.dx += dx;
           existing.dy += dy;
+          if (!existing.lineNames.has(lineName)) {
+            existing.lineNames.add(lineName);
+            existing.lineList.push({ name: lineName, color: lineColor });
+          }
         }
       }
     }
+    lineSpecs = Array.from(lineSpecMap.values());
     const stationsList = Array.from(stationMap.values()).map(st => ({
       ...st,
       orient: st.dx > st.dy * 1.25 ? 'h' : (st.dy > st.dx * 1.25 ? 'v' : 'd')
@@ -1203,6 +1330,7 @@
       rawBounds = null;
       baseBox = { x: 0, y: 0, w: 1000, h: 700 };
       viewBox = { ...baseBox };
+      renderLineBar();
       applyViewBox(false);
       setPickedHint();
       return;
@@ -1212,7 +1340,11 @@
     viewBox = { ...baseBox };
 
     const linesGroup = document.createElementNS(SVG_NS, 'g');
-    for (const line of lines) {
+    linesGroupEl = linesGroup;
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li];
+      const lineName = (line.name || `线路 ${li + 1}`).trim();
+      const lineColor = line.color || '#3b82f6';
       const pts = (line.stations || [])
         .filter(st => Number.isFinite(st.x) && Number.isFinite(st.y))
         .map(st => `${st.x},${st.y}`)
@@ -1221,18 +1353,19 @@
       const poly = document.createElementNS(SVG_NS, 'polyline');
       poly.setAttribute('points', pts);
       poly.setAttribute('fill', 'none');
-      poly.setAttribute('stroke', line.color || '#3b82f6');
+      poly.setAttribute('stroke', lineColor);
       poly.setAttribute('stroke-linecap', 'round');
       poly.setAttribute('stroke-linejoin', 'round');
       poly.setAttribute('opacity', '0.92');
       const title = document.createElementNS(SVG_NS, 'title');
-      title.textContent = line.name || '';
+      title.textContent = lineName;
       poly.append(title);
       linesGroup.append(poly);
-      lineEls.push(poly);
+      lineEls.push({ el: poly, name: lineName, color: lineColor });
     }
 
     const dotsGroup = document.createElementNS(SVG_NS, 'g');
+    dotsGroupEl = dotsGroup;
     const labelsGroup = document.createElementNS(SVG_NS, 'g');
     hoverLayer = document.createElementNS(SVG_NS, 'g');
     hoverLayer.style.pointerEvents = 'none';
@@ -1258,7 +1391,7 @@
       label.style.cursor = 'pointer';
       label.textContent = st.name;
 
-      const item = { ...st, hit, circle, label, currentRPx: 4, sx: 0, sy: 0 };
+      const item = { ...st, dotWrap, hit, circle, label, currentRPx: 4, sx: 0, sy: 0, focused: true };
       const onClick = event => {
         if (moved) return;
         event.stopPropagation();
@@ -1279,6 +1412,7 @@
     }
 
     svg.append(linesGroup, dotsGroup, labelsGroup, hoverLayer);
+    renderLineBar();
     applyViewBox(true);
     setPickedHint();
     renderSearchResults();
@@ -1312,8 +1446,11 @@
     } catch (error) {
       svg.replaceChildren();
       uniqueStations = [];
+      lineSpecs = [];
       stationItems = [];
       lineEls = [];
+      activeLine = '';
+      renderLineBar();
       statusEl.className = 'break-words text-xs text-red-600';
       statusEl.textContent = error.message;
     }
@@ -1413,7 +1550,12 @@
 
   zoomInBtn?.addEventListener('click', () => zoomAt(0.7));
   zoomOutBtn?.addEventListener('click', () => zoomAt(1.4));
-  zoomResetBtn?.addEventListener('click', () => { baseBox = computeBaseBox(); viewBox = { ...baseBox }; applyViewBox(true); });
+  zoomResetBtn?.addEventListener('click', () => {
+    baseBox = computeBaseBox();
+    const target = currentTargetBounds();
+    viewBox = computeFitBox(target.bounds, target.pad);
+    applyViewBox(true);
+  });
   resetPickBtn?.addEventListener('click', () => { startStation = ''; setPickedHint(); });
   searchInput?.addEventListener('input', renderSearchResults);
   citySelect.addEventListener('change', () => loadMap(citySelect.value, false));
